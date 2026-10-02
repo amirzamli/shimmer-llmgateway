@@ -31,6 +31,19 @@ request_plugins = []
 response_plugins = []
 log_payloads = false
 
+# Literal redaction of listed strings/files on the way to the provider.
+# Enable by adding "simple-redact" to request_plugins above (it is
+# request-only), then list exact strings and/or files — "path:10-40" selects
+# a line range. on_match = "block" refuses matching requests with HTTP 400
+# instead of forwarding them with the text replaced by the marker.
+#
+# [plugins.simple-redact]
+# strings = ["exact-secret-text"]
+# files = ["/home/me/.env", "/home/me/.env.keys:10-40"]
+# on_match = "redact"
+# marker = "[REDACTED]"
+# min_length = 6
+
 [providers.mistral]
 base_url = "https://api.mistral.ai/v1"
 api_key_env = "MISTRAL_API_KEY"

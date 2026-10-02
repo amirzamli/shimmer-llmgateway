@@ -30,7 +30,12 @@ implementation and tests, and the `justfile`.
   (comments lost) and apply atomically to the next request — no restart.
 - **Plugins.** Per-instance `plugins` list overrides `settings.request_plugins` /
   `settings.response_plugins` (absent → global, empty = off). Built-ins:
-  `redact`, `sanitize_tools` (request-only), `fill_reasoning_content`
+  `redact`, `simple-redact` (request-only: literal `strings` + `files` entries
+  (`path` or `path:10-40` line ranges) from `[plugins.simple-redact]`;
+  `on_match = "redact"` replaces matches with a visible marker so the model
+  knows text was removed, `on_match = "block"` refuses the request with HTTP
+  400 BLOCKED before anything is forwarded; a configured file that cannot be
+  read fails closed), `sanitize_tools` (request-only), `fill_reasoning_content`
   (request-only). Note: `retry_empty` appears in the justfile/example config
   but is **not implemented** — don't rely on it.
 - **Session-requiring upstreams.** Templates may declare a `session_header` (e.g.
@@ -110,10 +115,12 @@ streamable-http (POST /mcp) with no CORS instead of stdio.
 ## UI / REST surface
 
 - UI: single page at `/` — Traces, Trace detail, Sessions, Usage tabs, provider/instance
-  management, secrets, plugins, quota. `web/index.html` edits appear on browser refresh
+  management, secrets, plugins (enable/disable **and** per-plugin config with a
+  file picker), quota. `web/index.html` edits appear on browser refresh
   (served from cwd when present; otherwise the build-time embedded copy).
 - REST: unauthenticated `/api/*` (instances, templates, secrets, sessions, usage,
-  settings, quota, status), `GET /healthz`, `GET /v1/models` (5-min cache, `?refresh=1`),
+  settings, quota, status, plugins, and `GET /api/fs/list?dir=` — the settings
+  UI's server-side file picker: entry names only, never file contents), `GET /healthz`, `GET /v1/models` (5-min cache, `?refresh=1`),
   `PATCH/DELETE` on instances invalidates the cache. Config mutations write back to
   `gateway.toml`.
 - `POST /v1/responses` is a **stateless** Responses shim over the chat pipeline:

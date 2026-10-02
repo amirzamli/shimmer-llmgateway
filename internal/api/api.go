@@ -152,6 +152,10 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/settings", a.handleSettingsPatch)
 	mux.HandleFunc("GET /api/plugins", a.handlePluginsList)
 	mux.HandleFunc("PATCH /api/plugins/{name}", a.handlePluginPatch)
+	// Server-side file picker for plugins that reference paths on the gateway
+	// host (browser file inputs cannot expose real paths): directory listings
+	// only, no file contents.
+	mux.HandleFunc("GET /api/fs/list", a.handleFsList)
 	mux.HandleFunc("GET /api/sessions", a.handleSessionsList)
 	mux.HandleFunc("GET /api/sessions/{id}", a.handleSessionGet)
 	mux.HandleFunc("GET /api/sessions/{id}/export", a.handleSessionExport)

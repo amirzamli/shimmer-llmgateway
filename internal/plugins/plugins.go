@@ -170,8 +170,15 @@ func Known() []string {
 type ConfigField struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
-	Kind        string   `json:"kind"`
+	Kind        string   `json:"kind"` // "string", "string_list", "number", "select"
 	Defaults    []string `json:"defaults,omitempty"`
+	// Options enumerates the legal values of a "select" field (empty for
+	// other kinds).
+	Options []string `json:"options,omitempty"`
+	// Picker marks a string_list field whose entries are file paths on the
+	// gateway host: the settings UI offers a server-side file picker for it
+	// (GET /api/fs/list) instead of making the user retype paths.
+	Picker bool `json:"picker,omitempty"`
 }
 
 // Info describes a known plugin for the API and the settings UI: what it does,

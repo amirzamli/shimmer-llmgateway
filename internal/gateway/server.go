@@ -1131,6 +1131,20 @@ func (s *Server) filterRequestBody(ctx context.Context, chain *plugins.Chain, bo
 	return req.Body, nil
 }
 
+// writePluginFilterError reports a request-plugin failure. A plugin refusal
+// (errors.Is(err, plugins.ErrBlocked) — simple-redact's on_match = "block")
+// is a policy rejection the client should see as such: HTTP 400 BLOCKED,
+// answered before anything was forwarded upstream. Everything else is the
+// pre-existing 500 PLUGIN_ERROR (a broken transform, e.g. an unreadable
+// configured file — which also fails closed, by design).
+func (s *Server) writePluginFilterError(w http.ResponseWriter, err error) {
+	if errors.Is(err, plugins.ErrBlocked) {
+		s.writeError(w, http.StatusBadRequest, "BLOCKED", err.Error())
+		return
+	}
+	s.writeError(w, http.StatusInternalServerError, "PLUGIN_ERROR", "request plugin failed: "+err.Error())
+}
+
 // resolvedKey returns the provider key for an instance with §6.2 precedence:
 // the api_key_env environment variable first, then the UI-managed secrets
 // file. An empty key is legitimate for keyless templates (e.g. ollama); a
@@ -1190,7 +1204,7 @@ func (s *Server) handleNonStream(w http.ResponseWriter, r *http.Request, cfg *co
 	}
 	forwardedBody, err := s.filterRequestBody(r.Context(), chain, body)
 	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "PLUGIN_ERROR", "request plugin failed: "+err.Error())
+		s.writePluginFilterError(w, err)
 		return
 	}
 
@@ -1381,7 +1395,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, cfg *confi
 	}
 	forwardedBody, err := s.filterRequestBody(ctx, chain, body)
 	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "PLUGIN_ERROR", "request plugin failed: "+err.Error())
+		s.writePluginFilterError(w, err)
 		return
 	}
 

@@ -2239,3 +2239,16 @@ func TestCustomPlaceholderTemplates(t *testing.T) {
 		t.Errorf("Parse accepted an instance of the custom_openai placeholder")
 	}
 }
+
+// TestExampleConfigParses keeps gateway.toml.example loadable: the sample —
+// including the commented [plugins.simple-redact] block — must produce a
+// valid config when copied verbatim.
+func TestExampleConfigParses(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "gateway.toml.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(data); err != nil {
+		t.Fatalf("gateway.toml.example does not parse: %v", err)
+	}
+}

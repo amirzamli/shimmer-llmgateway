@@ -551,6 +551,15 @@
   .plugin-setting-copy { min-width: 0; flex: 1; }
   .plugin-setting-name { font-size: 11px; font-weight: 700; }
   .plugin-setting-desc { margin-top: 2px; color: var(--dim); font-size: 9px; }
+  .plugin-setting-actions { display: flex; gap: 6px; margin-left: auto; }
+  .plugin-field { display: block; margin-bottom: 13px; }
+  .plugin-field textarea { width: 100%; min-height: 96px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+  .plugin-field input, .plugin-field select { width: 100%; }
+  .picker-row { display: flex; gap: 6px; margin-top: 6px; }
+  .file-picker-path { font-size: 10px; color: var(--dim); margin-bottom: 8px; word-break: break-all; }
+  .file-picker-list { display: flex; flex-direction: column; gap: 2px; max-height: 52vh; overflow: auto; border: 1px solid var(--border); padding: 6px; }
+  .file-picker-list button { background: none; border: 0; color: var(--text2); text-align: left; padding: 5px 7px; cursor: pointer; font-size: 11px; font-family: inherit; }
+  .file-picker-list button:hover { background: var(--elevated); }
   .confirm-copy { color: var(--muted); font-size: 11px; line-height: 1.5; }
   .toast-stack { position: fixed; z-index: 100; right: 14px; bottom: 14px; display: flex; max-width: min(360px, calc(100vw - 28px)); flex-direction: column; gap: 7px; }
   .toast { padding: 9px 11px; border: 1px solid var(--border-strong); background: var(--panel); box-shadow: var(--shadow); color: var(--text2); font-size: 11px; }
@@ -692,6 +701,21 @@
     </div>
   </div>
   <div class="dialog-foot"><span class="spacer"></span><button class="ghost" type="button" data-action="close-edit">Cancel</button><button type="button" data-action="save-edit">Save changes</button></div>
+</dialog>
+
+<dialog id="plugin-config-dialog" aria-labelledby="plugin-config-title">
+  <div class="dialog-head"><h2 id="plugin-config-title">Configure plugin</h2><span class="spacer"></span><button class="ghost btn-sm" type="button" data-action="close-plugin-config" aria-label="Close configuration">✕</button></div>
+  <div id="plugin-config-body" class="dialog-body"><div class="empty-state">Loading…</div></div>
+  <div class="dialog-foot"><span id="plugin-config-status" class="muted"></span><span class="spacer"></span><button class="ghost" type="button" data-action="close-plugin-config">Cancel</button><button type="button" data-action="save-plugin-config">Save config</button></div>
+</dialog>
+
+<dialog id="file-picker-dialog" aria-labelledby="file-picker-title">
+  <div class="dialog-head"><h2 id="file-picker-title">Pick a file on the gateway host</h2><span class="spacer"></span><button class="ghost btn-sm" type="button" data-action="close-file-picker" aria-label="Close file picker">✕</button></div>
+  <div class="dialog-body">
+    <div id="file-picker-path" class="file-picker-path"></div>
+    <div id="file-picker-list" class="file-picker-list"><div class="muted">Loading…</div></div>
+  </div>
+  <div class="dialog-foot"><span class="muted">Directories open; click a file to add its path. Add :10-40 to a path for a line range.</span><span class="spacer"></span><button class="ghost" type="button" data-action="close-file-picker">Cancel</button></div>
 </dialog>
 
 <div id="toasts" class="toast-stack" role="status" aria-live="polite"></div>
@@ -1739,7 +1763,8 @@ function renderSettings() {
   const aliasOptions = `<option value="">first enabled instance</option>` + aliases.map(alias => `<option value="${esc(alias)}" ${settings.default_alias === alias ? "selected" : ""}>${esc(alias)}</option>`).join("");
   const pluginRows = (state.plugins.plugins || []).map(plugin => {
     const enabled = (state.plugins.request_plugins || []).includes(plugin.name) || (state.plugins.response_plugins || []).includes(plugin.name);
-    return `<div class="plugin-setting"><div class="plugin-setting-copy"><div class="plugin-setting-name">${esc(plugin.name)}</div><div class="plugin-setting-desc">${esc(plugin.description || "")}</div></div><button class="${enabled ? "ghost" : "outline"} btn-sm" type="button" data-action="global-plugin" data-name="${esc(plugin.name)}" data-enabled="${enabled ? "false" : "true"}">${enabled ? "Disable" : "Enable"}</button></div>`;
+    const configure = plugin.configurable ? `<button class="ghost btn-sm" type="button" data-action="plugin-config" data-name="${esc(plugin.name)}">Configure</button>` : "";
+    return `<div class="plugin-setting"><div class="plugin-setting-copy"><div class="plugin-setting-name">${esc(plugin.name)}</div><div class="plugin-setting-desc">${esc(plugin.description || "")}</div></div><span class="plugin-setting-actions">${configure}<button class="${enabled ? "ghost" : "outline"} btn-sm" type="button" data-action="global-plugin" data-name="${esc(plugin.name)}" data-enabled="${enabled ? "false" : "true"}">${enabled ? "Disable" : "Enable"}</button></span></div>`;
   }).join("");
   $("settings-body").innerHTML = `<div class="settings-row"><div class="settings-label">Default alias<div class="settings-description">Where unprefixed model names are routed first.</div></div><div class="settings-control"><select id="setting-default-alias">${aliasOptions}</select></div></div><div class="settings-row"><div class="settings-label">Retention days<div class="settings-description">Payloads older than this are removed; metadata remains.</div></div><div class="settings-control"><input id="setting-retention" type="number" min="0" value="${esc(settings.retention_days == null ? "" : settings.retention_days)}"></div></div><div class="settings-row"><div class="settings-label">Pricing refresh (hours)<div class="settings-description">Automatic models.dev refresh; zero disables it.</div></div><div class="settings-control"><input id="setting-pricing-refresh" type="number" value="${esc(settings.pricing_refresh_hours == null ? 0 : settings.pricing_refresh_hours)}"></div></div><div class="settings-row"><div class="settings-label">Console payload logging<div class="settings-description">Logs redacted request/response payloads to the gateway console.</div></div><div class="settings-control"><label class="checkbox-line"><input id="setting-log-payloads" type="checkbox" ${settings.log_payloads ? "checked" : ""}> Log redacted payloads</label></div></div><div class="settings-row"><div class="settings-label">Global plugins<div class="settings-description">Global defaults apply to instances that do not have a custom chain.</div></div><div class="settings-control">${pluginRows || `<span class="muted">No plugins registered.</span>`}</div></div>`;
 }
@@ -1757,6 +1782,119 @@ async function saveSettings() {
 async function toggleGlobalPlugin(name, enabled) {
   try { await api("/api/plugins/" + encodeURIComponent(name), requestOptions("PATCH", { enabled })); state.plugins = await api("/api/plugins"); renderSettings(); renderProviders(); toast(name + (enabled ? " enabled" : " disabled"), "success"); }
   catch (error) { toast(error.message, "error"); }
+}
+
+/* Plugin configuration (driven by the plugin's config_fields metadata) */
+let pluginConfigCtx = null; // { name, fields } for the open config dialog
+let filePickerField = null; // config field the file picker feeds
+
+async function openPluginConfig(name) {
+  const info = pluginInfo(name) || { name };
+  const fields = info.config_fields || [];
+  const config = (state.plugins.plugin_config || {})[name] || {};
+  pluginConfigCtx = { name, fields };
+  $("plugin-config-title").textContent = "Configure " + name;
+  $("plugin-config-status").textContent = "";
+  $("plugin-config-body").innerHTML = fields.length
+    ? fields.map(field => pluginFieldHtml(field, config[field.name])).join("")
+    : `<div class="empty-state">This plugin has no settings.</div>`;
+  $("plugin-config-dialog").showModal();
+}
+
+function pluginFieldHtml(field, value) {
+	if (value == null && field.defaults && field.defaults.length) {
+	  value = field.kind === "string_list" ? field.defaults : field.defaults[0];
+	}
+  const id = "pf-" + domId(field.name);
+  const options = field.options || [];
+  const help = field.description ? `<div class="settings-description">${esc(field.description)}</div>` : "";
+  const defaults = (field.defaults && field.defaults.length) ? `<div class="settings-description">Default: <code>${esc(field.defaults.join(", "))}</code></div>` : "";
+  let control;
+  if (options.length) {
+    const current = value == null ? "" : String(value);
+    control = `<select id="${id}">${options.map(opt => `<option value="${esc(opt)}"${current === opt ? " selected" : ""}>${esc(opt)}</option>`).join("")}</select>`;
+  } else if (field.kind === "string_list") {
+    control = `<textarea id="${id}" rows="6" spellcheck="false">${esc(Array.isArray(value) ? value.join("\n") : "")}</textarea>`;
+    if (field.picker) control += `<div class="picker-row"><button class="outline btn-sm" type="button" data-action="pick-file" data-field="${esc(field.name)}">Browse…</button></div>`;
+  } else if (field.kind === "number") {
+    control = `<input id="${id}" type="number" value="${value == null ? "" : esc(value)}">`;
+  } else {
+    control = `<input id="${id}" type="text" value="${value == null ? "" : esc(value)}" spellcheck="false">`;
+  }
+  return `<div class="plugin-field"><span class="field-label">${esc(field.name)}</span>${control}${help}${defaults}</div>`;
+}
+
+async function savePluginConfig() {
+  if (!pluginConfigCtx) return;
+  const config = {};
+  for (const field of pluginConfigCtx.fields) {
+    const el = $("pf-" + domId(field.name));
+    if (!el) continue;
+    if (field.options && field.options.length) {
+      if (el.value) config[field.name] = el.value;
+    } else if (field.kind === "string_list") {
+      const list = el.value.split("\n").filter(entry => entry.trim() !== "");
+      config[field.name] = list;
+    } else if (field.kind === "number") {
+      if (el.value !== "") { const num = Number(el.value); if (!Number.isNaN(num)) config[field.name] = num; }
+    } else {
+      const val = el.value;
+      if (val !== "") config[field.name] = val;
+    }
+  }
+  const name = pluginConfigCtx.name;
+  $("plugin-config-status").textContent = "Saving…";
+  try {
+    await api("/api/plugins/" + encodeURIComponent(name), requestOptions("PATCH", { config }));
+    state.plugins = await api("/api/plugins");
+    $("plugin-config-dialog").close();
+    renderSettings();
+    toast(name + " configuration saved", "success");
+  } catch (error) {
+    // Config errors (missing file, bad line range, unknown on_match) surface
+    // here from the build-time validation the PATCH performs.
+    $("plugin-config-status").textContent = error.message;
+    toast(error.message, "error");
+  }
+}
+
+/* File picker: a browser cannot expose real host paths from a file input,
+   so the gateway lists its own filesystem (names only) via /api/fs/list. */
+async function openFilePicker(fieldName) {
+  filePickerField = fieldName;
+  $("file-picker-dialog").showModal();
+  await loadFilePicker("");
+}
+
+async function loadFilePicker(dir) {
+  const list = $("file-picker-list");
+  list.innerHTML = `<div class="muted">Loading…</div>`;
+  try {
+    const data = await api("/api/fs/list?dir=" + encodeURIComponent(dir || ""));
+    $("file-picker-path").textContent = data.path || "";
+    const rows = [];
+    if (data.parent) rows.push(`<button type="button" data-action="picker-open" data-dir="${esc(data.parent)}">↩ ..</button>`);
+    for (const entry of data.entries || []) {
+      const full = (data.path.endsWith("/") ? data.path : data.path + "/") + entry.name;
+      rows.push(entry.dir
+        ? `<button type="button" data-action="picker-open" data-dir="${esc(full)}">📁 ${esc(entry.name)}</button>`
+        : `<button type="button" data-action="picker-file" data-path="${esc(full)}">📄 ${esc(entry.name)}</button>`);
+    }
+    list.innerHTML = rows.join("") || `<div class="muted">Empty directory.</div>`;
+    if (data.truncated) list.innerHTML += `<div class="muted">Showing the first ${data.entries.length} entries.</div>`;
+  } catch (error) {
+    list.innerHTML = `<div class="muted">${esc(error.message)}</div>`;
+  }
+}
+
+function choosePickedFile(path) {
+  const el = $("pf-" + domId(filePickerField));
+  if (el) {
+    const lines = el.value.split("\n").map(entry => entry.trim()).filter(Boolean);
+    if (!lines.includes(path)) lines.push(path);
+    el.value = lines.join("\n");
+  }
+  $("file-picker-dialog").close();
 }
 
 /* Event delegation */
@@ -1809,6 +1947,13 @@ document.addEventListener("click", event => {
     case "toggle-quota": toggleQuota(target); break;
     case "usage-range": state.usageRange = target.dataset.range; loadUsage(); break;
     case "global-plugin": toggleGlobalPlugin(target.dataset.name, target.dataset.enabled === "true"); break;
+    case "plugin-config": openPluginConfig(target.dataset.name); break;
+    case "close-plugin-config": $("plugin-config-dialog").close(); break;
+    case "save-plugin-config": savePluginConfig(); break;
+    case "pick-file": openFilePicker(target.dataset.field); break;
+    case "close-file-picker": $("file-picker-dialog").close(); break;
+    case "picker-open": loadFilePicker(target.dataset.dir); break;
+    case "picker-file": choosePickedFile(target.dataset.path); break;
   }
 });
 document.addEventListener("click", event => {
