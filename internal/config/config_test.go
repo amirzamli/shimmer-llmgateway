@@ -405,7 +405,7 @@ func TestBuiltinTemplatesPresent(t *testing.T) {
 	if got := chatgpt.SessionHeader; got != "session-id" {
 		t.Errorf("chatgpt session_header = %q, want session-id", got)
 	}
-	if !slices.Equal(chatgpt.Models, []string{"gpt-5.2-codex", "gpt-5.3-codex", "gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna"}) {
+	if !slices.Equal(chatgpt.Models, []string{"gpt-5.2-codex", "gpt-5.3-codex", "gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol"}) {
 		t.Errorf("chatgpt models = %v, want the built-in Codex model list", chatgpt.Models)
 	}
 	if got := chatgpt.ModelReasoningOptions["gpt-5.3-codex"]; !slices.Equal(got, []string{"low", "medium", "high", "xhigh"}) {
@@ -413,6 +413,9 @@ func TestBuiltinTemplatesPresent(t *testing.T) {
 	}
 	if got := chatgpt.ModelReasoningOptions["gpt-5.6-sol"]; !slices.Equal(got, []string{"none", "low", "medium", "high", "xhigh", "max"}) {
 		t.Errorf("chatgpt gpt-5.6-sol reasoning options = %v, want [none low medium high xhigh max]", got)
+	}
+	if got := chatgpt.ModelReasoningOptions["gpt-6.1-sol"]; !slices.Equal(got, []string{"low", "medium", "high", "xhigh", "max"}) {
+		t.Errorf("chatgpt gpt-6.1-sol reasoning options = %v, want [low medium high xhigh max]", got)
 	}
 	// Ordinary templates are not OAuth: the marker must be opt-in only.
 	if cfg.Templates["openai"].OAuth || cfg.Templates["opencode_go"].OAuth {

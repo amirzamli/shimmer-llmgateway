@@ -1246,7 +1246,7 @@ template = "chatgpt"
 	if out["source"] != "config" {
 		t.Errorf("source = %v, want config", out["source"])
 	}
-	want := []any{"gpt-5.2-codex", "gpt-5.3-codex", "gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna"}
+	want := []any{"gpt-5.2-codex", "gpt-5.3-codex", "gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol"}
 	if models, ok := out["models"].([]any); !ok || !reflect.DeepEqual(models, want) {
 		t.Errorf("models = %v, want %v", out["models"], want)
 	}

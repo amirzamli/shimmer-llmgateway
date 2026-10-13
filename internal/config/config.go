@@ -628,6 +628,7 @@ func builtinTemplates() map[string]Template {
 				"gpt-5.6-terra",
 				"gpt-6-astra",
 				"gpt-6-luna",
+				"gpt-6.1-sol",
 			},
 			ModelReasoningOptions: map[string][]string{
 				"gpt-5.2-codex": {"low", "medium", "high", "xhigh"},
@@ -638,6 +639,7 @@ func builtinTemplates() map[string]Template {
 				"gpt-5.6-terra": {"none", "low", "medium", "high", "xhigh", "max"},
 				"gpt-6-astra":   {"low", "medium", "high", "xhigh", "max"},
 				"gpt-6-luna":    {"low", "medium", "high", "xhigh", "max"},
+				"gpt-6.1-sol":   {"low", "medium", "high", "xhigh", "max"},
 			},
 		},
 		"anthropic": {
