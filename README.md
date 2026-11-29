@@ -91,6 +91,18 @@ Configure providers and instances in `gateway.toml` or from the dashboard.
 [`gateway.toml.example`](gateway.toml.example) contains a minimal configuration
 you can use as a starting point.
 
+For clients such as Commonplace with a separate typed decisions or **Decider
+endpoint** setting, use the full Shimmer URL, for example:
+
+```text
+http://127.0.0.1:8787/v1/decisions
+```
+
+Shimmer accepts typed decisions at `POST /v1/decisions`. Keep the ordinary
+OpenAI-compatible base URL at `http://127.0.0.1:8787/v1`. The OpenRouter path
+`/api/alpha/decisions` is used only for Shimmer's upstream forwarding; it is
+not a client-facing Shimmer route.
+
 ### OpenCode Harness
 
 The OpenCode harness does not automatically detect models exposed by the gateway. When

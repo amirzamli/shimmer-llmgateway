@@ -941,6 +941,7 @@ function renderGatewaySetup() {
   if (!element) return;
   const addresses = setupAddresses();
   const endpoint = (location.origin || "http://127.0.0.1:8787") + "/v1";
+  const decisionEndpoint = endpoint + "/decisions";
   const settings = state.settings || {};
   const configured = state.instances.filter(instance => !instance.disabled).sort(routingCompare);
   const defaultModel = settings.default_alias || (configured[0] && configured[0].alias) || "alias/model";
@@ -963,6 +964,8 @@ function renderGatewaySetup() {
       <div class="section-title">Endpoint (base URL)</div>
       <div class="setup-row"><code id="setup-endpoint">${esc(endpoint)}</code><button class="ghost btn-sm" type="button" data-action="copy-setup" data-copy="endpoint">Copy</button></div>
       <div class="muted">Available surfaces: <code>POST /v1/chat/completions</code>, <code>POST /v1/responses</code>, and <code>GET /v1/models</code>.</div>
+      <div class="section-title">Typed decisions</div>
+      <div class="muted">For clients such as Commonplace with a separate Decider endpoint setting, use the full URL <code>${esc(decisionEndpoint)}</code>. Shimmer accepts typed decision requests at <code>POST /v1/decisions</code>. The <code>/api/alpha/decisions</code> path is used only when Shimmer forwards requests to OpenRouter; it is not a Shimmer client endpoint.</div>
       <div class="section-title">Client authentication</div>
       <div class="muted">No client API key is required. The gateway injects the configured provider credentials; use the provider alias as the model name.</div>
       <div class="section-title">Install as a provider</div>
