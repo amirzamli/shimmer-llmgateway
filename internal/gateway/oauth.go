@@ -69,14 +69,6 @@ func NewOAuthResolver(sec *secrets.Store, client *http.Client, cfg oauth.Config,
 	}
 }
 
-// SetLifecycle shares lifecycle fencing with the API device path. It must be
-// called before the resolver is used.
-func (r *OAuthResolver) SetLifecycle(life *oauth.Lifecycle) {
-	if life != nil {
-		r.life = life
-	}
-}
-
 // Credential returns a usable credential for alias: the stored record when it
 // is not expired (within oauthExpirySkew), otherwise a refreshed one. It
 // returns an error wrapping errOAuthNotConfigured when the instance has no

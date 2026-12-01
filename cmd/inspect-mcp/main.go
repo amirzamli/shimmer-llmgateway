@@ -1,9 +1,5 @@
-// Command inspect-mcp is the §7 inspection MCP server: a minimal hand-rolled
-// MCP JSON-RPC server (initialize, ping, notifications/initialized,
-// tools/list, tools/call) exposing the §7.1 tools (the seven generic tools
-// plus validate_tool_call / classify_failure) over the store captured by the
-// gateway. By default it serves the MCP stdio transport on stdin/stdout; pass
-// -http <addr> to serve streamable-http instead.
+// Command inspect-mcp is the read-only MCP inspection server over the SQLite
+// capture store. Serves stdio by default, or streamable-http with -http <addr>.
 package main
 
 import (

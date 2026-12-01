@@ -223,9 +223,6 @@ func TestLegacyMigrationWithProvidedKey(t *testing.T) {
 	if key, ok := s.Get("openai"); !ok || key != "sk-legacy-123" {
 		t.Fatalf("Get(openai) = %q, %v; want sk-legacy-123, true", key, ok)
 	}
-	if s.PendingMigration() {
-		t.Error("PendingMigration = true, want false (provided key migrates immediately)")
-	}
 	// The file was migrated in place to an encrypted envelope.
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -247,191 +244,13 @@ func TestLegacyMigrationWithProvidedKey(t *testing.T) {
 	}
 }
 
-func TestLegacyMigrationDeferredWithGeneratedKey(t *testing.T) {
+func TestLegacyMigrationRequiresKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gateway.db.secrets.json")
 	if err := os.WriteFile(path, []byte("{\n  \"openai\": \"sk-legacy-123\"\n}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Open(path, nil)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if key, ok := s.Get("openai"); !ok || key != "sk-legacy-123" {
-		t.Fatalf("Get(openai) = %q, %v; want sk-legacy-123, true", key, ok)
-	}
-	if !s.PendingMigration() {
-		t.Fatal("PendingMigration = false, want true")
-	}
-	genKey, ok := s.GeneratedMasterKey()
-	if !ok || genKey == "" {
-		t.Fatalf("GeneratedMasterKey = %q, %v; want a key, true", genKey, ok)
-	}
-	// The file must STILL be plaintext on disk until ACK.
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "sk-legacy-123") {
-		t.Errorf("deferred migration rewrote the file early: %s", data)
-	}
-
-	if err := s.AckMasterKey(); err != nil {
-		t.Fatalf("AckMasterKey: %v", err)
-	}
-	if s.PendingMigration() {
-		t.Error("PendingMigration = true after ACK")
-	}
-	if _, ok := s.GeneratedMasterKey(); ok {
-		t.Error("GeneratedMasterKey still exposed after ACK")
-	}
-	// The file is now an encrypted envelope.
-	data, err = os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), `"ciphertext"`) {
-		t.Errorf("acked file is not an envelope: %s", data)
-	}
-	if strings.Contains(string(data), "sk-legacy-123") {
-		t.Errorf("acked file contains the plaintext key")
-	}
-	// Re-open with the original generated key decrypts.
-	rawKey, err := base64.StdEncoding.DecodeString(genKey)
-	if err != nil {
-		t.Fatalf("decode generated key: %v", err)
-	}
-	s2, err := Open(path, rawKey)
-	if err != nil {
-		t.Fatalf("re-open with original key: %v", err)
-	}
-	if key, ok := s2.Get("openai"); !ok || key != "sk-legacy-123" {
-		t.Errorf("reopened Get(openai) = %q, %v", key, ok)
-	}
-	// Re-open with nil on the now-encrypted file refuses.
 	if _, err := Open(path, nil); !errors.Is(err, ErrEncryptedWithoutKey) {
-		t.Errorf("re-open with nil = %v, want ErrEncryptedWithoutKey", err)
-	}
-}
-
-func TestPendingMigrationRejectsMutationsUntilAck(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "gateway.db.secrets.json")
-	legacy := []byte("{\n  \"openai\": \"sk-legacy-123\"\n}\n")
-	if err := os.WriteFile(path, legacy, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(path, nil)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if err := s.SetOAuth("chatgpt", testCred()); !errors.Is(err, ErrMigrationPending) {
-		t.Fatalf("SetOAuth before ACK = %v, want ErrMigrationPending", err)
-	}
-	if err := s.Set("new", "sk-new"); !errors.Is(err, ErrMigrationPending) {
-		t.Fatalf("Set before ACK = %v, want ErrMigrationPending", err)
-	}
-	if err := s.Delete("openai"); !errors.Is(err, ErrMigrationPending) {
-		t.Fatalf("Delete before ACK = %v, want ErrMigrationPending", err)
-	}
-	if err := s.Move("openai", "renamed", nil); !errors.Is(err, ErrMigrationPending) {
-		t.Fatalf("Move before ACK = %v, want ErrMigrationPending", err)
-	}
-	onDisk, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(onDisk, legacy) {
-		t.Errorf("rejected mutation before ACK rewrote the legacy file: %s", onDisk)
-	}
-	if key, ok := s.Get("openai"); !ok || key != "sk-legacy-123" {
-		t.Errorf("legacy key after rejected Delete = (%q, %v), want original", key, ok)
-	}
-	if _, ok := s.Get("new"); ok {
-		t.Error("rejected Set left a new key in memory")
-	}
-	if _, ok := s.Get("renamed"); ok {
-		t.Error("rejected Move left a destination in memory")
-	}
-	if _, ok, err := s.GetOAuth("chatgpt"); err != nil || ok {
-		t.Errorf("rejected OAuth mutation = (%v, %v), want absent", ok, err)
-	}
-
-	genKey, ok := s.GeneratedMasterKey()
-	if !ok || genKey == "" {
-		t.Fatal("generated key was cleared before ACK")
-	}
-	if err := s.AckMasterKey(); err != nil {
-		t.Fatalf("AckMasterKey: %v", err)
-	}
-	onDisk, err = os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(onDisk), `"ciphertext"`) || strings.Contains(string(onDisk), "sk-legacy-123") {
-		t.Errorf("ACK did not encrypt the legacy map: %s", onDisk)
-	}
-	rawKey, err := base64.StdEncoding.DecodeString(genKey)
-	if err != nil {
-		t.Fatalf("decode generated key: %v", err)
-	}
-	s2, err := Open(path, rawKey)
-	if err != nil {
-		t.Fatalf("re-open with generated key: %v", err)
-	}
-	if key, ok := s2.Get("openai"); !ok || key != "sk-legacy-123" {
-		t.Errorf("reopened legacy key = (%q, %v), want original", key, ok)
-	}
-}
-
-func TestGeneratedKeyLifecycle(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "gateway.db.secrets.json")
-	s, err := Open(path, nil)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	key, ok := s.GeneratedMasterKey()
-	if !ok || key == "" {
-		t.Fatalf("GeneratedMasterKey = %q, %v; want a key, true", key, ok)
-	}
-	if err := s.AckMasterKey(); err != nil {
-		t.Fatalf("AckMasterKey: %v", err)
-	}
-	if _, ok := s.GeneratedMasterKey(); ok {
-		t.Error("GeneratedMasterKey still exposed after ACK")
-	}
-	// The fresh empty store is encrypted on disk; reopening without a key
-	// refuses rather than silently re-generating.
-	if _, err := Open(path, nil); !errors.Is(err, ErrEncryptedWithoutKey) {
-		t.Errorf("re-open with nil = %v, want ErrEncryptedWithoutKey", err)
-	}
-}
-
-func TestWorkingKeySurvivesAck(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "gateway.db.secrets.json")
-	s, err := Open(path, nil)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	key, ok := s.GeneratedMasterKey()
-	if !ok || key == "" {
-		t.Fatalf("no generated key exposed")
-	}
-	if err := s.AckMasterKey(); err != nil {
-		t.Fatalf("AckMasterKey: %v", err)
-	}
-	// ACK must not zero the working key: Set still persists.
-	if err := s.Set("openai", "sk-post-ack"); err != nil {
-		t.Fatalf("Set after ACK: %v", err)
-	}
-	rawKey, err := base64.StdEncoding.DecodeString(key)
-	if err != nil {
-		t.Fatalf("decode generated key: %v", err)
-	}
-	s2, err := Open(path, rawKey)
-	if err != nil {
-		t.Fatalf("re-open with the originally exposed key: %v", err)
-	}
-	if k, ok := s2.Get("openai"); !ok || k != "sk-post-ack" {
-		t.Errorf("Get(openai) after ACK = %q, %v; want sk-post-ack, true", k, ok)
+		t.Fatalf("Open(legacy, nil) = %v, want ErrEncryptedWithoutKey", err)
 	}
 }
 

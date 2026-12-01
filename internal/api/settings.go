@@ -33,18 +33,22 @@ type settingsPatchReq struct {
 	PricingRefreshHours *int      `json:"pricing_refresh_hours"`
 }
 
+func settingsViewOf(cfg *config.Config) settingsView {
+	return settingsView{
+		ListenAddrs:         cfg.Addrs(),
+		Store:               cfg.Store,
+		RetentionDays:       cfg.RetentionDays,
+		DefaultAlias:        cfg.Settings.DefaultAlias,
+		RequestPlugins:      cfg.Settings.RequestPlugins,
+		ResponsePlugins:     cfg.Settings.ResponsePlugins,
+		LogPayloads:         cfg.Settings.LogPayloads,
+		UITheme:             cfg.Settings.UITheme,
+		PricingRefreshHours: cfg.Settings.PricingRefreshHours,
+	}
+}
+
 func (a *API) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
-	cfg := a.mgr.Get()
-	writeJSON(w, http.StatusOK, settingsView{
-		ListenAddrs:     cfg.Addrs(),
-		Store:           cfg.Store,
-		RetentionDays:   cfg.RetentionDays,
-		DefaultAlias:    cfg.Settings.DefaultAlias,
-		RequestPlugins:  cfg.Settings.RequestPlugins,
-		ResponsePlugins: cfg.Settings.ResponsePlugins,
-		LogPayloads:     cfg.Settings.LogPayloads,
-		UITheme:         cfg.Settings.UITheme, PricingRefreshHours: effectiveRefreshHours(cfg.Settings.PricingRefreshHours),
-	})
+	writeJSON(w, http.StatusOK, settingsViewOf(a.mgr.Get()))
 }
 
 func (a *API) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
@@ -94,24 +98,7 @@ func (a *API) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if retention != nil {
-		// The live store's purge window follows the config.
 		a.store.SetRetention(*retention)
 	}
-	cfg := a.mgr.Get()
-	writeJSON(w, http.StatusOK, settingsView{
-		ListenAddrs:     cfg.Addrs(),
-		Store:           cfg.Store,
-		RetentionDays:   cfg.RetentionDays,
-		DefaultAlias:    cfg.Settings.DefaultAlias,
-		RequestPlugins:  cfg.Settings.RequestPlugins,
-		ResponsePlugins: cfg.Settings.ResponsePlugins,
-		LogPayloads:     cfg.Settings.LogPayloads,
-		UITheme:         cfg.Settings.UITheme, PricingRefreshHours: effectiveRefreshHours(cfg.Settings.PricingRefreshHours),
-	})
-}
-
-func effectiveRefreshHours(v int) int {
-	// Zero is the persisted default and disables automatic refresh. Keeping the
-	// value unchanged also lets the UI accurately reflect the disabled state.
-	return v
+	writeJSON(w, http.StatusOK, settingsViewOf(a.mgr.Get()))
 }

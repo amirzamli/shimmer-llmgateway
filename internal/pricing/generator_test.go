@@ -1,15 +1,11 @@
-package main
+package pricing
 
 import (
 	"testing"
 
 	"github.com/amirzamli/shimmer-llmgateway/internal/config"
-	"github.com/amirzamli/shimmer-llmgateway/internal/pricing"
 )
 
-// devFixture is a small fake catalog exercising the mapping and inheritance
-// rules: an aggregator re-listing a lab model at a different price, a lab with
-// no price data, and a provider absent entirely.
 var devFixture = map[string]devProvider{
 	"openai": {ID: "openai", Name: "OpenAI", Models: map[string]devModel{
 		"gpt-5.6-luna": {ID: "gpt-5.6-luna", Name: "GPT-5.6 Luna", Cost: &devCost{
@@ -25,7 +21,6 @@ var devFixture = map[string]devProvider{
 			Input: fp(0.075), Output: fp(0.25), CacheRead: fp(0.015)}},
 	}},
 	"opencode-go": {ID: "opencode-go", Name: "OpenCode Go", Models: map[string]devModel{
-		// Aggregator re-listing at a different price than the lab's.
 		"glm-5.3-flash": {ID: "glm-5.3-flash", Name: "GLM-5.3 Flash", Cost: &devCost{
 			Input: fp(0.6), Output: fp(2.2)}},
 	}},
@@ -52,8 +47,6 @@ func TestBuildTableOrderAndMapping(t *testing.T) {
 	for _, p := range got {
 		ids = append(ids, p.ID)
 	}
-	// Labs first (bare-model tie-breaks prefer list prices), then resellers,
-	// then locals; the unmatched template is skipped.
 	want := []string{"openai", "deepseek", "zai", "opencode-go", "commandcode", "ollama"}
 	if len(ids) != len(want) {
 		t.Fatalf("providers = %v, want %v", ids, want)
@@ -64,7 +57,6 @@ func TestBuildTableOrderAndMapping(t *testing.T) {
 		}
 	}
 
-	// Catalog-backed entries carry the catalog's API base and full model list.
 	for _, p := range got {
 		switch p.ID {
 		case "deepseek":
@@ -90,7 +82,7 @@ func TestInheritProviderEntry(t *testing.T) {
 	if !p.Inherited || p.ID != "commandcode" {
 		t.Fatalf("provider = %+v", p)
 	}
-	byID := map[string]pricing.FileModel{}
+	byID := map[string]FileModel{}
 	for _, m := range p.Models {
 		byID[m.ID] = m
 	}
@@ -98,19 +90,15 @@ func TestInheritProviderEntry(t *testing.T) {
 		m.Input == nil || *m.Input != 0.14 {
 		t.Errorf("deepseek inherit = %+v", m)
 	}
-	// Entries keep the template's verbatim model id, so the runtime's exact
-	// (provider, model) lookup hits without slash fallback.
 	if _, ok := byID["deepseek-v4-flash"]; ok {
 		t.Error("inherited entries must keep the verbatim template id")
 	}
 	if m := byID["gpt-5.6-luna"]; m.InheritedFrom != "openai" || m.Input == nil || *m.Input != 0.2 {
 		t.Errorf("openai scan inherit = %+v", m)
 	}
-	// The lab prefix hint beats an aggregator re-listing at a higher price.
 	if m := byID["z-ai/glm-5.3-flash"]; m.InheritedFrom != "zai" || m.Input == nil || *m.Input != 0.075 {
 		t.Errorf("z-ai hint inherit = %+v", m)
 	}
-	// No catalog source anywhere: emitted unpriced, no inheritance marker.
 	if m := byID["mystery-model"]; m.InheritedFrom != "" || m.Input != nil {
 		t.Errorf("unresolvable model = %+v, want unpriced", m)
 	}

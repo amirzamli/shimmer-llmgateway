@@ -835,33 +835,19 @@ func (st *anthropicStreamState) chunk(delta map[string]any, finish *string, usag
 // plugins, capture) sees only OpenAI-shaped data. message_stop synthesizes the
 // terminating [DONE]. Event/ping/blank lines are consumed without forwarding.
 func readAnthropicStream(ctx context.Context, resp *http.Response, asm *completionAssembler, forward func([]byte) error) streamOutcome {
-	lines := make(chan []byte, 64)
-	asmDone := make(chan struct{})
-	go func() {
-		defer close(asmDone)
-		for payload := range lines {
-			asm.add(payload)
-		}
-	}()
-
 	st := &anthropicStreamState{blockToolIndex: map[int]int{}}
 	cleanEnd := false
 	reader := bufio.NewReader(resp.Body)
 loop:
 	for {
-		select {
-		case <-ctx.Done():
-		default:
-		}
 		line, err := reader.ReadString('\n')
 		if line != "" {
 			if payload := ssePayload(strings.TrimRight(line, "\r\n")); payload != nil {
-				chunks := st.translate(payload)
-				for _, ch := range chunks {
+				for _, ch := range st.translate(payload) {
 					if werr := forward([]byte("data: " + string(ch) + "\n\n")); werr != nil {
 						break loop
 					}
-					lines <- ch
+					asm.add(ch)
 					if string(ch) == "[DONE]" {
 						cleanEnd = true
 					}
@@ -870,7 +856,6 @@ loop:
 					break loop
 				}
 			}
-			// event:/ping/blank lines are consumed, never forwarded.
 		}
 		if err != nil {
 			if err == io.EOF {
@@ -879,18 +864,5 @@ loop:
 			break loop
 		}
 	}
-	close(lines)
-	<-asmDone
-
-	reassembled, finish, usage := asm.result()
-	return streamOutcome{
-		reassembled: reassembled,
-		finish:      finish,
-		usage:       usage,
-		streamErr:   asm.streamError(),
-		chunks:      asm.chunks(),
-		truncated:   !cleanEnd,
-		cleanEnd:    cleanEnd,
-		statusCode:  resp.StatusCode,
-	}
+	return finishStreamOutcome(resp.StatusCode, asm, cleanEnd)
 }

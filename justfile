@@ -120,6 +120,19 @@ init:
     printf '%s' '{{starter_config}}' > {{config}}
     echo "wrote {{config}} (set OPENAI_API_KEY or use the UI to add a key)"
 
+# generate SHIMMER_MASTER_KEY in .env if not already present
+init-key:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -f .env ]] && grep -q '^SHIMMER_MASTER_KEY=' .env; then
+        echo "SHIMMER_MASTER_KEY already set in .env; leaving it untouched"
+        exit 0
+    fi
+    key=$(python3 -c 'import os, base64; print(base64.b64encode(os.urandom(32)).decode())')
+    printf '\nSHIMMER_MASTER_KEY=%s\n' "$key" >> .env
+    chmod 600 .env
+    echo "wrote SHIMMER_MASTER_KEY to .env"
+
 # run the gateway (reads {{config}}; listen/store come from the config)
 run:
     #!/usr/bin/env bash

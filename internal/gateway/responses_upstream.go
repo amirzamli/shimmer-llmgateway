@@ -698,43 +698,25 @@ func (st *responsesUpstreamStreamState) chunk(delta map[string]any, finish *stri
 // that dies mid-flight without response.completed records truncated and must
 // NOT emit [DONE].
 func readResponsesStream(ctx context.Context, resp *http.Response, asm *completionAssembler, forward func([]byte) error) streamOutcome {
-	lines := make(chan []byte, 64)
-	asmDone := make(chan struct{})
-	go func() {
-		defer close(asmDone)
-		for payload := range lines {
-			asm.add(payload)
-		}
-	}()
-
 	st := &responsesUpstreamStreamState{toolItemIndex: map[string]int{}}
 	cleanEnd := false
 	reader := bufio.NewReader(resp.Body)
 loop:
 	for {
-		select {
-		case <-ctx.Done():
-			// Client disconnected; the transport aborts the upstream read.
-			// The clean-end flag still decides truncation.
-		default:
-		}
 		line, err := reader.ReadString('\n')
 		if line != "" {
 			if payload := ssePayload(strings.TrimRight(line, "\r\n")); payload != nil {
-				chunks := st.translate(payload)
-				for _, ch := range chunks {
+				for _, ch := range st.translate(payload) {
 					if werr := forward([]byte("data: " + string(ch) + "\n\n")); werr != nil {
 						break loop
 					}
-					lines <- ch
+					asm.add(ch)
 				}
 				if st.done {
-					// response.completed ended the stream cleanly.
 					cleanEnd = true
 					break loop
 				}
 			}
-			// event:/ping/blank lines are consumed, never forwarded.
 		}
 		if err != nil {
 			if err == io.EOF {
@@ -743,33 +725,10 @@ loop:
 			break loop
 		}
 	}
-	close(lines)
-	<-asmDone
-
-	reassembled, finish, usage := asm.result()
-	streamErr := asm.streamError()
-	// Synthesize the terminating [DONE] data line the chat surface expects on
-	// a clean end (response.completed or io.EOF; this style has no upstream
-	// [DONE] sentinel), mirroring readAnthropicStream. Do not synthesize it
-	// after an in-band upstream error: the error chunk has already been
-	// forwarded, and a trailing [DONE] makes OpenAI-compatible middleware such
-	// as billion-context classify the failed request as a successful empty
-	// completion. Leaving the stream without [DONE] lets that middleware apply
-	// its truncation/error retry path instead. Buffered mode (response plugins)
-	// ignores this Write — bufferedEmitter.Done() emits the completion block plus
-	// its own [DONE].
-	if cleanEnd && streamErr == nil {
+	out := finishStreamOutcome(resp.StatusCode, asm, cleanEnd)
+	// Synthesize [DONE] on a clean non-error end (Responses SSE has no [DONE]).
+	if cleanEnd && out.streamErr == nil {
 		_ = forward([]byte("data: [DONE]\n\n"))
 	}
-
-	return streamOutcome{
-		reassembled: reassembled,
-		finish:      finish,
-		usage:       usage,
-		streamErr:   streamErr,
-		chunks:      asm.chunks(),
-		truncated:   !cleanEnd,
-		cleanEnd:    cleanEnd,
-		statusCode:  resp.StatusCode,
-	}
+	return out
 }

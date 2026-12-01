@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"math"
 
 	"github.com/amirzamli/shimmer-llmgateway/internal/logging"
 	"github.com/amirzamli/shimmer-llmgateway/internal/pricing"
@@ -20,6 +21,11 @@ func usageTokens(usage json.RawMessage) (prompt, completion, cached int64) {
 		return 0, 0, 0
 	}
 	var u struct {
+		InputTokens       int64 `json:"input_tokens"`
+		OutputTokens      int64 `json:"output_tokens"`
+		InputTokensDetail struct {
+			CachedTokens int64 `json:"cached_tokens"`
+		} `json:"input_tokens_details"`
 		PromptTokens       int64 `json:"prompt_tokens"`
 		CompletionTokens   int64 `json:"completion_tokens"`
 		PromptTokensDetail struct {
@@ -33,6 +39,15 @@ func usageTokens(usage json.RawMessage) (prompt, completion, cached int64) {
 	cached = u.PromptTokensDetail.CachedTokens
 	if cached == 0 {
 		cached = u.PromptCacheHitTokens
+	}
+	if u.PromptTokens == 0 {
+		u.PromptTokens = u.InputTokens
+	}
+	if u.CompletionTokens == 0 {
+		u.CompletionTokens = u.OutputTokens
+	}
+	if cached == 0 {
+		cached = u.InputTokensDetail.CachedTokens
 	}
 	return u.PromptTokens, u.CompletionTokens, cached
 }
@@ -48,13 +63,27 @@ func usageTokens(usage json.RawMessage) (prompt, completion, cached int64) {
 // flag to report how much of a total is estimated, and the startup backfill
 // prices such rows once the table learns them.
 func (s *Server) estimateCost(rec *store.CaptureRecord) {
+	prompt, completion, cached := usageTokens(rec.Usage)
+	if rec.Endpoint == "/v1/decisions" {
+		rec.PromptTokens, rec.CompletionTokens, rec.CachedTokens = prompt, completion, cached
+		var usage struct {
+			Cost *float64 `json:"cost"`
+		}
+		if json.Unmarshal(rec.Usage, &usage) == nil && usage.Cost != nil &&
+			*usage.Cost >= 0 && !math.IsInf(*usage.Cost, 0) && !math.IsNaN(*usage.Cost) {
+			rec.CostTotal = *usage.Cost
+			rec.CostPriced = true
+			rec.CostSchema = "provider-reported"
+			return
+		}
+	}
+
 	s.pricingMu.RLock()
 	pt := s.pricing
 	s.pricingMu.RUnlock()
 	if pt == nil || len(rec.Usage) == 0 {
 		return
 	}
-	prompt, completion, cached := usageTokens(rec.Usage)
 	rec.PromptTokens, rec.CompletionTokens, rec.CachedTokens = prompt, completion, cached
 	p, ok := pt.Lookup(rec.Model, rec.Provider, rec.ProviderBaseURL)
 	if !ok || p.Local {
@@ -70,43 +99,13 @@ func (s *Server) estimateCost(rec *store.CaptureRecord) {
 	rec.CostSchema = pt.Schema()
 }
 
-// BackfillCosts prices requests captured while their model was unpriced (rows
-// with usage and cost_priced = 0 — e.g. captured before their price entered
-// the table) using the pricing table from disk. Already-priced rows are never
-// touched: the cost split is computed once and frozen, so a table update never
-// rewrites historical rows (requests.cost_schema records which snapshot priced
-// each row). Idempotent and safe to run on every startup; runs before the
-// server accepts traffic so the UI never shows a half-priced ledger.
 func BackfillCosts(ctx context.Context, st *store.Store, logger *logging.Logger) {
 	pt, err := pricing.Load(pricing.DefaultPath)
 	if err != nil {
 		logger.Warn("cost_backfill_skipped", map[string]any{"error": err.Error()})
 		return
 	}
-	n, err := st.BackfillCosts(ctx, func(model, provider string, usage json.RawMessage) store.BackfilledCost {
-		prompt, completion, cached := usageTokens(usage)
-		bc := store.BackfilledCost{PromptTokens: prompt, CompletionTokens: completion, CachedTokens: cached}
-		p, ok := pt.Lookup(model, provider, "")
-		if !ok || p.Local {
-			return bc
-		}
-		split := p.Estimate(prompt, completion, cached)
-		bc.Input = split.Input
-		bc.Output = split.Output
-		bc.CacheRead = split.CacheRead
-		bc.CacheWrite = split.CacheWrite
-		bc.Total = split.Total()
-		bc.Priced = true
-		bc.Schema = pt.Schema()
-		return bc
-	})
-	if err != nil {
-		logger.Warn("cost_backfill_failed", map[string]any{"error": err.Error()})
-		return
-	}
-	if n > 0 {
-		logger.Info("cost_backfilled", map[string]any{"requests": n, "schema": pt.Schema()})
-	}
+	BackfillCostsWithTable(ctx, st, logger, pt)
 }
 
 func BackfillCostsWithTable(ctx context.Context, st *store.Store, logger *logging.Logger, pt *pricing.Table) {
@@ -121,6 +120,7 @@ func BackfillCostsWithTable(ctx context.Context, st *store.Store, logger *loggin
 		bc.Input = split.Input
 		bc.Output = split.Output
 		bc.CacheRead = split.CacheRead
+		bc.CacheWrite = split.CacheWrite
 		bc.Total = split.Total()
 		bc.Priced = true
 		bc.Schema = pt.Schema()

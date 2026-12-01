@@ -18,18 +18,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 
 	"github.com/amirzamli/shimmer-llmgateway/internal/store"
 )
 
-// Server is the §7 inspection MCP server. It is safe for concurrent use
-// across transports.
+// Server is the inspection MCP server. It is safe for concurrent use.
 type Server struct {
 	store        *store.Store
-	sessionScope string // --session flag; "" = no scoping
+	sessionScope string
 
-	mu        sync.RWMutex
 	toolOrder []string
 	tools     map[string]tool
 }
@@ -49,10 +46,7 @@ func (s *Server) Store() *store.Store { return s.store }
 // SessionScope returns the --session scope, or "" when unscoped.
 func (s *Server) SessionScope() string { return s.sessionScope }
 
-// toolNames returns the registered tool names in registration order.
 func (s *Server) toolNames() []string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	return append([]string(nil), s.toolOrder...)
 }
 

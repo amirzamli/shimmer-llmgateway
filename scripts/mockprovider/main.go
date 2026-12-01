@@ -1,6 +1,5 @@
 // Command mockprovider is a tiny OpenAI-compatible fake upstream for the
-// run-test environment (scripts/run-test.sh). It serves the two endpoints the
-// gateway calls — GET /v1/models and POST /v1/chat/completions — with canned
+// run-test environment (scripts/run-test.sh). It serves model listing, chat completions, and decision endpoints with canned
 // responses so the gateway can capture realistic dummy traffic without any
 // real provider credentials:
 //
@@ -21,6 +20,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -53,6 +53,9 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/models", handleModels)
 	mux.HandleFunc("POST /v1/chat/completions", handleChat)
+	mux.HandleFunc("POST /v1/systemone", handleDecisions)
+	mux.HandleFunc("POST /v1/decisions", handleDecisions)
+	mux.HandleFunc("POST /api/alpha/decisions", handleDecisions)
 
 	log.Printf("mockprovider listening on %s", *addr)
 	if err := http.ListenAndServe(*addr, mux); err != nil {
@@ -60,7 +63,16 @@ func main() {
 	}
 }
 
-func handleModels(w http.ResponseWriter, _ *http.Request) {
+func handleModels(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("output_modalities") == "decisions" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"data": []map[string]any{
+				{"id": "typesafe/jev-latest", "architecture": map[string]any{"output_modalities": []string{"decisions"}}},
+				{"id": "perplexity/pplx-decider-v1.3:free", "architecture": map[string]any{"output_modalities": []string{"decisions"}}},
+			},
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
 		"data": []map[string]string{
@@ -292,4 +304,51 @@ func readAll(r *http.Request) []byte {
 		return nil
 	}
 	return b
+}
+
+// handleDecisions returns deterministic fixtures for testing the decision surface.
+func handleDecisions(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model     string `json:"model"`
+		Questions map[string]struct {
+			Type     string          `json:"type"`
+			Criteria json.RawMessage `json:"criteria"`
+		} `json:"questions"`
+	}
+	if json.Unmarshal(readAll(r), &req) != nil || len(req.Questions) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]string{"message": "questions required"}})
+		return
+	}
+	answers := map[string]any{}
+	for name, q := range req.Questions {
+		switch q.Type {
+		case "noul":
+			answers[name] = map[string]any{"type": "noul", "noul": 0.98}
+		case "choice":
+			var criteria map[string]json.RawMessage
+			if json.Unmarshal(q.Criteria, &criteria) != nil || len(criteria) == 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid criteria"})
+				return
+			}
+			keys := make([]string, 0, len(criteria))
+			for key := range criteria {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			probabilities := map[string]float64{}
+			for _, key := range keys {
+				probabilities[key] = 1.0 / float64(len(keys))
+			}
+			answers[name] = map[string]any{"type": "choice", "choice": keys[0], "probabilities": probabilities}
+		case "score":
+			answers[name] = map[string]any{"type": "score", "score": 0.5, "probabilities": map[string]float64{"0": 0.5, "1": 0.5}}
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported question type"})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"model": req.Model, "answers": answers,
+		"usage": map[string]any{"input_tokens": 120, "output_tokens": 0, "cost": 0},
+	})
 }

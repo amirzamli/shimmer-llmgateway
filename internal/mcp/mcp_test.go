@@ -94,13 +94,6 @@ func seedTestStore(t *testing.T, st *store.Store) {
 		t.Fatalf("capture req-3: %v", err)
 	}
 
-	// Cache a verdict on the get_weather call (the §5 on-demand pull model
-	// that Phase 7 writes).
-	if err := st.SetVerdict(context.Background(), "req-1/0", "BLIND_ERROR",
-		json.RawMessage(`{"why":"missing required param"}`)); err != nil {
-		t.Fatalf("SetVerdict: %v", err)
-	}
-
 	reqb := &store.CaptureRecord{
 		ID: "req-b1", SessionID: "sess-b",
 		CreatedAt:    time.Date(2026, 8, 2, 9, 0, 0, 0, time.UTC),
@@ -412,7 +405,7 @@ func TestToolsList(t *testing.T) {
 			for _, want := range []string{
 				"list_sessions", "get_conversation", "get_request",
 				"list_tool_calls", "export_session", "gateway_status",
-				"search_conversations", "validate_tool_call", "classify_failure",
+				"search_conversations",
 			} {
 				if !names[want] {
 					t.Errorf("tools/list missing %q", want)
@@ -464,7 +457,6 @@ func TestToolsHappyPaths(t *testing.T) {
 				{"get_conversation_include_full", "get_conversation", map[string]any{"session_id": "sess-a", "include_full": true}, checkGetConversationFull},
 				{"get_request", "get_request", map[string]any{"session_id": "sess-a", "seq": 2}, checkGetRequest},
 				{"list_tool_calls", "list_tool_calls", map[string]any{"session_id": "sess-a"}, checkListToolCalls},
-				{"list_tool_calls_verdict", "list_tool_calls", map[string]any{"verdict": "BLIND_ERROR"}, checkListToolCallsVerdict},
 				{"export_session", "export_session", map[string]any{"session_id": "sess-a"}, checkExportSession},
 				{"gateway_status", "gateway_status", nil, checkGatewayStatus},
 				{"search_conversations", "search_conversations", map[string]any{"query": "noodles"}, checkSearchNoodles},
@@ -564,10 +556,7 @@ func checkGetConversation(t *testing.T, res callResult) {
 		t.Errorf("first tool call = %+v", first)
 	}
 	if first.ToolCallRowID != "req-1/0" {
-		t.Errorf("tool_call_row_id = %q, want req-1/0 (Phase 7 hook)", first.ToolCallRowID)
-	}
-	if first.Verdict != "BLIND_ERROR" {
-		t.Errorf("verdict = %q, want BLIND_ERROR", first.Verdict)
+		t.Errorf("tool_call_row_id = %q, want req-1/0", first.ToolCallRowID)
 	}
 	if string(first.Arguments) != `{"city":"Paris"}` {
 		t.Errorf("arguments = %s, want parsed compact json", first.Arguments)
@@ -643,7 +632,7 @@ func checkListToolCalls(t *testing.T, res callResult) {
 		t.Fatalf("got %d tool calls, want 2", len(calls))
 	}
 	first := calls[0]
-	if first["id"] != "req-1/0" || first["tool_name"] != "get_weather" || first["verdict"] != "BLIND_ERROR" {
+	if first["id"] != "req-1/0" || first["tool_name"] != "get_weather" {
 		t.Errorf("first tool call = %v", first)
 	}
 	args, _ := first["arguments"].(map[string]any)
@@ -652,17 +641,6 @@ func checkListToolCalls(t *testing.T, res callResult) {
 	}
 	if calls[1]["tool_name"] != "get_time" {
 		t.Errorf("second tool call = %v", calls[1])
-	}
-}
-
-func checkListToolCallsVerdict(t *testing.T, res callResult) {
-	t.Helper()
-	var calls []map[string]any
-	if err := json.Unmarshal([]byte(res.text), &calls); err != nil {
-		t.Fatalf("not JSON: %v", err)
-	}
-	if len(calls) != 1 || calls[0]["id"] != "req-1/0" {
-		t.Errorf("verdict=BLIND_ERROR = %v", calls)
 	}
 }
 

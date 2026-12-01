@@ -9,10 +9,13 @@ package api
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/amirzamli/shimmer-llmgateway/internal/config"
+	"github.com/amirzamli/shimmer-llmgateway/internal/netutil"
 	"github.com/amirzamli/shimmer-llmgateway/internal/oauth"
 	"github.com/amirzamli/shimmer-llmgateway/internal/secrets"
 )
@@ -272,9 +275,6 @@ func (a *API) handleOAuthDisconnect(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// maskAccountID renders a ChatGPT account identifier for display, keeping the
-// first and last four characters. Very short identifiers are masked entirely
-// so the display never reveals the value.
 func maskAccountID(id string) string {
 	if id == "" {
 		return ""
@@ -283,4 +283,57 @@ func maskAccountID(id string) string {
 		return "••••••"
 	}
 	return id[:4] + "…" + id[len(id)-4:]
+}
+
+// requireOAuthSourceMessage allows OAuth lifecycle requests from loopback or an
+// explicitly configured listener address.
+func (a *API) requireOAuthSourceMessage(w http.ResponseWriter, r *http.Request, message string) bool {
+	if remoteLoopback(r.RemoteAddr) || a.requestUsesConfiguredListener(r) {
+		return true
+	}
+	a.writeError(w, http.StatusForbidden, "FORBIDDEN", message)
+	return false
+}
+
+func remoteLoopback(remote string) bool {
+	remote = strings.TrimSpace(remote)
+	if remote == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		host = remote
+	}
+	return netutil.IsLoopbackHost(host)
+}
+
+func (a *API) requestUsesConfiguredListener(r *http.Request) bool {
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok || local == nil {
+		return false
+	}
+	configured := a.oauthListenAddrs
+	if len(configured) == 0 {
+		configured = a.mgr.Get().Addrs()
+	}
+	for _, listen := range configured {
+		if sameListener(local.String(), listen) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameListener(local, configured string) bool {
+	localHost, localPort, localErr := net.SplitHostPort(strings.TrimSpace(local))
+	configuredHost, configuredPort, configuredErr := net.SplitHostPort(strings.TrimSpace(configured))
+	if localErr != nil || configuredErr != nil || localPort != configuredPort {
+		return false
+	}
+	localIP := net.ParseIP(localHost)
+	configuredIP := net.ParseIP(configuredHost)
+	if localIP != nil && configuredIP != nil {
+		return localIP.Equal(configuredIP)
+	}
+	return strings.EqualFold(localHost, configuredHost)
 }

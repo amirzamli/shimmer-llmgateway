@@ -156,11 +156,6 @@ type Store struct {
 
 	mu            sync.RWMutex
 	retentionDays int
-	// jsonlPurger, when set, is called with the purge cutoff (same string
-	// used for the SQL deletes) after a successful Purge so the §8 JSONL
-	// append log is trimmed in lockstep with the SQLite rows. It is nil for
-	// standalone store users (the MCP inspector), which have no append log.
-	jsonlPurger JSONLPurger
 }
 
 // Open opens (creating if needed) the SQLite store at path with the §5 schema

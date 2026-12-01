@@ -10,16 +10,12 @@
 package quota
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -249,10 +245,6 @@ type quotaCredential struct {
 	accountID string
 }
 
-// fetchCredential resolves either the normal API key or the ChatGPT OAuth
-// credential. OAuth instances are read through the refresh-aware resolver when
-// one is installed; the direct secrets fallback keeps the quota package usable
-// in isolated tests and reports the same configured state.
 func (f *Fetcher) fetchCredential(ctx context.Context, cfg *config.Config, inst *config.Instance, spec providerSpec) (quotaCredential, bool, string) {
 	if !spec.oauth {
 		if key := f.fetchKey(cfg, inst); key != "" {
@@ -260,33 +252,22 @@ func (f *Fetcher) fetchCredential(ctx context.Context, cfg *config.Config, inst 
 		}
 		return quotaCredential{}, false, quotaErrNotConfigured
 	}
-
-	f.mu.Lock()
-	resolver := f.oauthResolver
-	f.mu.Unlock()
-	if resolver != nil {
-		cred, err := resolver.Credential(ctx, inst.Alias)
-		if err == nil && cred.AccessToken != "" {
+	if f.oauthResolver != nil {
+		if cred, err := f.oauthResolver.Credential(ctx, inst.Alias); err == nil && cred.AccessToken != "" {
 			return quotaCredential{token: cred.AccessToken, accountID: cred.AccountID}, true, ""
 		}
-		stored, ok, storedErr := f.sec.GetOAuth(inst.Alias)
-		if storedErr != nil {
-			return quotaCredential{}, true, quotaErrInvalidResponse
-		}
-		if !ok || stored.AccessToken == "" {
-			return quotaCredential{}, false, quotaErrNotConfigured
-		}
-		return quotaCredential{}, true, quotaErrAuthFailed
 	}
-
-	cred, ok, err := f.sec.GetOAuth(inst.Alias)
+	stored, ok, err := f.sec.GetOAuth(inst.Alias)
 	if err != nil {
 		return quotaCredential{}, true, quotaErrInvalidResponse
 	}
-	if !ok || cred.AccessToken == "" {
+	if !ok || stored.AccessToken == "" {
 		return quotaCredential{}, false, quotaErrNotConfigured
 	}
-	return quotaCredential{token: cred.AccessToken, accountID: cred.AccountID}, true, ""
+	if f.oauthResolver != nil {
+		return quotaCredential{}, true, quotaErrAuthFailed
+	}
+	return quotaCredential{token: stored.AccessToken, accountID: stored.AccountID}, true, ""
 }
 
 // fetchWindows GETs the provider's quota endpoint (base_url + strategy
@@ -357,284 +338,6 @@ func (f *Fetcher) fetchWindows(ctx context.Context, cfg *config.Config, inst *co
 	return windows, ""
 }
 
-// isTimeoutErr reports whether err is a client or context deadline (the
-// http.Client.Timeout path and an in-flight body read both surface as one of
-// these wrapped errors).
 func isTimeoutErr(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
-}
-
-// asFloat parses a JSON number or a numeric string ("12.34") into a float64.
-// JSON null, empty, and unparseable values are rejected; non-finite numbers
-// are rejected too.
-func asFloat(raw json.RawMessage) (float64, bool) {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return 0, false
-	}
-	var f float64
-	if err := json.Unmarshal(raw, &f); err == nil {
-		return f, true
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-		if err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
-			return v, true
-		}
-	}
-	return 0, false
-}
-
-// parseResetAt converts a resetsAt value to unix milliseconds: RFC3339
-// strings are parsed as time, and numeric values are treated as an epoch —
-// seconds when small enough (< 1e11), milliseconds otherwise.
-func parseResetAt(raw json.RawMessage) (int64, bool) {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return 0, false
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return 0, false
-		}
-		if t, err := time.Parse(time.RFC3339, s); err == nil {
-			return t.UnixMilli(), true
-		}
-		return 0, false
-	}
-	v, ok := asFloat(raw)
-	if !ok {
-		return 0, false
-	}
-	if v >= 0 && v < 1e11 { // epoch seconds
-		return int64(v * 1000), true
-	}
-	return int64(v), true
-}
-
-// parseDeepSeek parses GET {base}/user/balance: balance_infos carrying
-// currency and total_balance (a JSON number or numeric string). The first USD
-// entry wins, then the first CNY; an entry with no usable balance or no
-// eligible currency is "no quota data".
-func parseDeepSeek(body []byte) (map[string]Window, error) {
-	var payload struct {
-		BalanceInfos []struct {
-			Currency        string          `json:"currency"`
-			TotalBalance    json.RawMessage `json:"total_balance"`
-			GrantedBalance  json.RawMessage `json:"granted_balance"`
-			ToppedUpBalance json.RawMessage `json:"topped_up_balance"`
-		} `json:"balance_infos"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
-	}
-	firstUSD, firstCNY := -1, -1
-	for i := range payload.BalanceInfos {
-		switch payload.BalanceInfos[i].Currency {
-		case "USD":
-			if firstUSD == -1 {
-				firstUSD = i
-			}
-		case "CNY":
-			if firstCNY == -1 {
-				firstCNY = i
-			}
-		}
-	}
-	idx := firstUSD
-	if idx == -1 {
-		idx = firstCNY
-	}
-	if idx == -1 {
-		return nil, errNoQuotaData
-	}
-	total, ok := asFloat(payload.BalanceInfos[idx].TotalBalance)
-	if !ok {
-		return nil, errNoQuotaData
-	}
-	symbol := "$"
-	if payload.BalanceInfos[idx].Currency == "CNY" {
-		symbol = "¥"
-	}
-	return map[string]Window{
-		"credits_balance": {ValueLabel: fmt.Sprintf("%s%.2f", symbol, total)},
-	}, nil
-}
-
-// openCodeUsageWindow is one usage sub-object on GET {base}/usage; fields stay
-// raw so percent and resetsAt can be parsed flexibly.
-type openCodeUsageWindow struct {
-	Percent  json.RawMessage `json:"percent"`
-	ResetsAt json.RawMessage `json:"resetsAt"`
-}
-
-// parseOpenCodeGo parses GET {base}/usage: rolling/weekly/monthly limits with
-// percent utilization and reset time. A window without a usable percent or
-// reset is skipped; zero usable windows is an error.
-func parseOpenCodeGo(body []byte) (map[string]Window, error) {
-	var payload struct {
-		Usage struct {
-			Rolling openCodeUsageWindow `json:"rolling"`
-			Weekly  openCodeUsageWindow `json:"weekly"`
-			Monthly openCodeUsageWindow `json:"monthly"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
-	}
-	windows := map[string]Window{}
-	for _, e := range []struct {
-		key string
-		w   openCodeUsageWindow
-	}{
-		{"5h", payload.Usage.Rolling},
-		{"weekly", payload.Usage.Weekly},
-		{"monthly", payload.Usage.Monthly},
-	} {
-		p, ok := asFloat(e.w.Percent)
-		if !ok {
-			continue
-		}
-		reset, okReset := parseResetAt(e.w.ResetsAt)
-		if !okReset {
-			continue
-		}
-		used := math.Max(0, math.Min(100, p))
-		windows[e.key] = Window{UsedPercent: &used, ResetAt: &reset}
-	}
-	if len(windows) == 0 {
-		return nil, errOpenCodeUsage
-	}
-	return windows, nil
-}
-
-// chatGPTUsageWindow is one rate-limit window from GET /wham/usage. The
-// endpoint returns numeric values today, but raw fields keep the parser
-// tolerant of the numeric-string form used by some provider APIs.
-type chatGPTUsageWindow struct {
-	UsedPercent       json.RawMessage `json:"used_percent"`
-	LimitWindowSecond json.RawMessage `json:"limit_window_seconds"`
-	ResetAt           json.RawMessage `json:"reset_at"`
-}
-
-// parseChatGPT parses the ChatGPT Codex usage response. Its primary and
-// secondary windows correspond to the rolling and weekly limits shown by the
-// OpenCode Go quota surface; a tertiary window and credit balance are retained
-// when the account supplies them.
-func parseChatGPT(body []byte) (map[string]Window, error) {
-	var payload struct {
-		RateLimit struct {
-			Primary   chatGPTUsageWindow `json:"primary_window"`
-			Secondary chatGPTUsageWindow `json:"secondary_window"`
-			Tertiary  chatGPTUsageWindow `json:"tertiary_window"`
-		} `json:"rate_limit"`
-		Credits struct {
-			Balance json.RawMessage `json:"balance"`
-		} `json:"credits"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
-	}
-
-	windows := map[string]Window{}
-	addWindow := func(key string, raw chatGPTUsageWindow) {
-		percent, ok := asFloat(raw.UsedPercent)
-		if !ok {
-			return
-		}
-		used := math.Max(0, math.Min(100, percent))
-		window := Window{UsedPercent: &used}
-		if seconds, ok := asFloat(raw.LimitWindowSecond); ok && seconds >= 0 {
-			windowSeconds := int64(seconds)
-			window.WindowSeconds = &windowSeconds
-		}
-		if reset, ok := parseResetAt(raw.ResetAt); ok {
-			window.ResetAt = &reset
-		}
-		windows[key] = window
-	}
-	addWindow("5h", payload.RateLimit.Primary)
-	addWindow("weekly", payload.RateLimit.Secondary)
-	addWindow("monthly", payload.RateLimit.Tertiary)
-	if balance, ok := quotaValueLabel(payload.Credits.Balance); ok {
-		windows["credits_balance"] = Window{ValueLabel: balance}
-	}
-	if len(windows) == 0 {
-		return nil, errNoQuotaData
-	}
-	return windows, nil
-}
-
-// quotaValueLabel renders a provider balance without accepting arbitrary JSON
-// into the UI. String balances stay verbatim; numeric balances use a stable
-// non-exponential representation.
-func quotaValueLabel(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return "", false
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		s = strings.TrimSpace(s)
-		return s, s != ""
-	}
-	v, ok := asFloat(raw)
-	if !ok {
-		return "", false
-	}
-	return strconv.FormatFloat(v, 'f', -1, 64), true
-}
-
-// parseOpenRouter parses GET {base}/credits: total_credits / total_usage
-// (numbers or numeric strings). The remaining balance is shown alongside what
-// was spent; missing fields yield an empty label.
-func parseOpenRouter(body []byte) (map[string]Window, error) {
-	var payload struct {
-		Data struct {
-			TotalCredits json.RawMessage `json:"total_credits"`
-			TotalUsage   json.RawMessage `json:"total_usage"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
-	}
-	w := Window{}
-	if credits, ok := asFloat(payload.Data.TotalCredits); ok {
-		if usage, okUsage := asFloat(payload.Data.TotalUsage); okUsage {
-			remaining := math.Max(0, credits-usage)
-			w.ValueLabel = fmt.Sprintf("$%.2f left · $%.2f spent", remaining, usage)
-		}
-	}
-	return map[string]Window{"credits": w}, nil
-}
-
-// parseCommandCode parses GET {base}/usage/summary: totalCost / totalCount / totalTokens
-// or similar usage stats.
-func parseCommandCode(body []byte) (map[string]Window, error) {
-	var payload struct {
-		TotalCost    json.RawMessage `json:"totalCost"`
-		TotalCredits json.RawMessage `json:"totalCredits"`
-		TotalTokens  json.RawMessage `json:"totalTokens"`
-		TotalCount   json.RawMessage `json:"totalCount"`
-		SuccessRate  json.RawMessage `json:"successRate"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
-	}
-	cost, okCost := asFloat(payload.TotalCost)
-	count, okCount := asFloat(payload.TotalCount)
-	if !okCost && !okCount {
-		return nil, errNoQuotaData
-	}
-	var label string
-	if okCost && okCount {
-		label = fmt.Sprintf("$%.2f spent · %d requests", cost, int64(count))
-	} else if okCost {
-		label = fmt.Sprintf("$%.2f spent", cost)
-	} else {
-		label = fmt.Sprintf("%d requests", int64(count))
-	}
-	return map[string]Window{
-		"usage": {ValueLabel: label},
-	}, nil
 }

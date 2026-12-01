@@ -26,7 +26,6 @@ import (
 	"io/fs"
 	"os"
 	"strings"
-	"sync"
 )
 
 // DefaultPath is where the gateway looks for the generated pricing table,
@@ -89,10 +88,8 @@ type FileTable struct {
 	Providers []*FileProvider `json:"providers"`
 }
 
-// Table is an immutable pricing lookup over the loaded snapshot. It is safe
-// for concurrent use.
+// Table is an immutable pricing lookup over the loaded snapshot.
 type Table struct {
-	mu          sync.RWMutex
 	schema      string
 	providers   []*FileProvider          // file order; bare-model lookups prefer earlier entries
 	byPair      map[[2]string]*FileModel // (provider, model id) -> entry
@@ -167,10 +164,7 @@ func dateOf(ts string) string {
 	return ts
 }
 
-// ModelIDs returns the model IDs listed for provider in catalog order.
 func (t *Table) ModelIDs(provider string) []string {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
 	for _, p := range t.providers {
 		if p.ID != provider {
 			continue
@@ -186,25 +180,11 @@ func (t *Table) ModelIDs(provider string) []string {
 	return nil
 }
 
-// Schema returns a stable identifier of the loaded snapshot (the source
-// catalog plus its fetch date), stamped onto priced request rows.
 func (t *Table) Schema() string {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
 	return t.schema
 }
 
-// Lookup returns the prices for a model id as served by provider (the gateway
-// template name) with the upstream base URL baseURL (empty when unknown).
-// Resolution order: exact (provider, model) pair; a base-URL match to a
-// catalog provider; the model id across providers in table order (preferring
-// origin-lab prices over reseller markups); then the same ladder for the id
-// after its last slash (catalog-forwarded ids like "deepseek/deepseek-v4-
-// flash" resolve to the canonical entry). ok is false for models with no
-// price data.
 func (t *Table) Lookup(model, provider, baseURL string) (Prices, bool) {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
 	if p, ok := t.resolve(model, provider, baseURL); ok {
 		return p, true
 	}

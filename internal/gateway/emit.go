@@ -139,34 +139,16 @@ type streamOutcome struct {
 // request context can be canceled before the loop observes EOF). Context
 // cancellation (client disconnect) aborts the upstream read via the transport.
 func readStream(ctx context.Context, resp *http.Response, asm *completionAssembler, forward func([]byte) error) streamOutcome {
-	lines := make(chan []byte, 64)
-	asmDone := make(chan struct{})
-	go func() {
-		defer close(asmDone)
-		for payload := range lines {
-			asm.add(payload)
-		}
-	}()
-
 	cleanEnd := false
 	reader := bufio.NewReader(resp.Body)
-loop:
 	for {
-		select {
-		case <-ctx.Done():
-			// Client disconnected; the transport aborts the upstream read.
-			// The clean-end flag still decides truncation.
-		default:
-		}
 		line, err := reader.ReadString('\n')
 		if line != "" {
 			if werr := forward([]byte(line)); werr != nil {
-				// Client is gone mid-write. Whether the stream was truncated
-				// is decided by cleanEnd on exit.
-				break loop
+				break
 			}
 			if payload := ssePayload(line); payload != nil {
-				lines <- payload
+				asm.add(payload)
 				if string(payload) == "[DONE]" {
 					cleanEnd = true
 				}
@@ -176,12 +158,13 @@ loop:
 			if err == io.EOF {
 				cleanEnd = true
 			}
-			break loop
+			break
 		}
 	}
-	close(lines)
-	<-asmDone
+	return finishStreamOutcome(resp.StatusCode, asm, cleanEnd)
+}
 
+func finishStreamOutcome(statusCode int, asm *completionAssembler, cleanEnd bool) streamOutcome {
 	reassembled, finish, usage := asm.result()
 	return streamOutcome{
 		reassembled: reassembled,
@@ -191,6 +174,6 @@ loop:
 		chunks:      asm.chunks(),
 		truncated:   !cleanEnd,
 		cleanEnd:    cleanEnd,
-		statusCode:  resp.StatusCode,
+		statusCode:  statusCode,
 	}
 }

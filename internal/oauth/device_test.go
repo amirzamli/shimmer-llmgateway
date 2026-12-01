@@ -46,10 +46,7 @@ func TestRequestDeviceCode(t *testing.T) {
 }
 
 func TestPollDeviceAuthorizationPendingThenComplete(t *testing.T) {
-	verifier, err := GenerateVerifier()
-	if err != nil {
-		t.Fatal(err)
-	}
+	verifier := testVerifier()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != DeviceTokenPath {

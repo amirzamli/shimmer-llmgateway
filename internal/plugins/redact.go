@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -32,7 +33,7 @@ var defaultPatterns = []string{
 // message content and tool-call arguments (the redact plugin's structural
 // defaults) plus credential-ish keys that could otherwise leak into logs
 // through other paths.
-var DefaultFieldNames = []string{"content", "arguments", "api_key", "password", "token"}
+var DefaultFieldNames = []string{"content", "arguments", "api_key", "password", "token", "state", "questions", "answers"}
 
 // redactor is the shared redaction engine: object fields listed in fields are
 // replaced wholesale with Redacted, and string values are regex-redacted with
@@ -235,8 +236,17 @@ func (r *redact) filterRequestJSON(body []byte) ([]byte, error) {
 		return body, nil
 	}
 	var m map[string]any
-	if err := json.Unmarshal(body, &m); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&m); err != nil {
 		return body, nil
+	}
+	if _, decision := m["questions"]; decision {
+		for _, key := range []string{"state", "questions"} {
+			if value, ok := m[key]; ok {
+				m[key] = r.r.redactValue(value)
+			}
+		}
 	}
 	if msgs, ok := m["messages"].([]any); ok {
 		for _, mi := range msgs {
@@ -256,8 +266,13 @@ func (r *redact) filterResponseJSON(body []byte) ([]byte, error) {
 		return body, nil
 	}
 	var m map[string]any
-	if err := json.Unmarshal(body, &m); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&m); err != nil {
 		return body, nil
+	}
+	if answers, ok := m["answers"]; ok {
+		m["answers"] = r.r.redactValue(answers)
 	}
 	if choices, ok := m["choices"].([]any); ok {
 		for _, ci := range choices {

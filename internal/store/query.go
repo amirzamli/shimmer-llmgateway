@@ -370,34 +370,6 @@ func (s *Store) ListToolCalls(ctx context.Context, f ToolCallFilter) ([]*ToolCal
 	return out, rows.Err()
 }
 
-// SetVerdict caches an inspection verdict (+ optional annotation JSON) on a
-// tool call (§5 on-demand pull model, written back by Phase 7). verdict must
-// be SUCCESS, RECOVERABLE, or BLIND_ERROR.
-func (s *Store) SetVerdict(ctx context.Context, toolCallID, verdict string, annotation json.RawMessage) error {
-	switch verdict {
-	case "SUCCESS", "RECOVERABLE", "BLIND_ERROR":
-	default:
-		return fmt.Errorf("store: SetVerdict: invalid verdict %q", verdict)
-	}
-	if len(annotation) == 0 {
-		annotation = nil
-	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE tool_calls SET verdict = ?, annotation_json = ? WHERE id = ?`,
-		verdict, nullBytes(annotation), toolCallID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 // SearchConversations runs a LIKE text search over request and response
 // payloads, returning the matching requests newest first with a snippet around
 // the first match.

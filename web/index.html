@@ -555,11 +555,6 @@
   .plugin-field { display: block; margin-bottom: 13px; }
   .plugin-field textarea { width: 100%; min-height: 96px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
   .plugin-field input, .plugin-field select { width: 100%; }
-  .picker-row { display: flex; gap: 6px; margin-top: 6px; }
-  .file-picker-path { font-size: 10px; color: var(--dim); margin-bottom: 8px; word-break: break-all; }
-  .file-picker-list { display: flex; flex-direction: column; gap: 2px; max-height: 52vh; overflow: auto; border: 1px solid var(--border); padding: 6px; }
-  .file-picker-list button { background: none; border: 0; color: var(--text2); text-align: left; padding: 5px 7px; cursor: pointer; font-size: 11px; font-family: inherit; }
-  .file-picker-list button:hover { background: var(--elevated); }
   .confirm-copy { color: var(--muted); font-size: 11px; line-height: 1.5; }
   .toast-stack { position: fixed; z-index: 100; right: 14px; bottom: 14px; display: flex; max-width: min(360px, calc(100vw - 28px)); flex-direction: column; gap: 7px; }
   .toast { padding: 9px 11px; border: 1px solid var(--border-strong); background: var(--panel); box-shadow: var(--shadow); color: var(--text2); font-size: 11px; }
@@ -707,15 +702,6 @@
   <div class="dialog-head"><h2 id="plugin-config-title">Configure plugin</h2><span class="spacer"></span><button class="ghost btn-sm" type="button" data-action="close-plugin-config" aria-label="Close configuration">✕</button></div>
   <div id="plugin-config-body" class="dialog-body"><div class="empty-state">Loading…</div></div>
   <div class="dialog-foot"><span id="plugin-config-status" class="muted"></span><span class="spacer"></span><button class="ghost" type="button" data-action="close-plugin-config">Cancel</button><button type="button" data-action="save-plugin-config">Save config</button></div>
-</dialog>
-
-<dialog id="file-picker-dialog" aria-labelledby="file-picker-title">
-  <div class="dialog-head"><h2 id="file-picker-title">Pick a file on the gateway host</h2><span class="spacer"></span><button class="ghost btn-sm" type="button" data-action="close-file-picker" aria-label="Close file picker">✕</button></div>
-  <div class="dialog-body">
-    <div id="file-picker-path" class="file-picker-path"></div>
-    <div id="file-picker-list" class="file-picker-list"><div class="muted">Loading…</div></div>
-  </div>
-  <div class="dialog-foot"><span class="muted">Directories open; click a file to add its path. Add :10-40 to a path for a line range.</span><span class="spacer"></span><button class="ghost" type="button" data-action="close-file-picker">Cancel</button></div>
 </dialog>
 
 <div id="toasts" class="toast-stack" role="status" aria-live="polite"></div>
@@ -1109,15 +1095,15 @@ function pluginListHtml(instance) {
     <div id="plugin-list-${domId(instance.alias)}" class="plugin-list">${chips}<span class="plugin-add-wrap"><button class="ghost btn-sm" type="button" data-action="plugin-menu" data-alias="${esc(instance.alias)}">+ Add</button><span class="plugin-menu hidden"></span></span></div>
   </div>`;
 }
-function modelOptions(alias, current) {
-  const values = state.models[alias] || [], options = current && !values.includes(current) ? [current, ...values] : values;
-  let html = current ? "" : `<option value="" disabled selected>Select a model</option>`;
-  return html + options.map(model => `<option value="${esc(model)}" ${model === current ? "selected" : ""}>${esc(model)}</option>`).join("");
+function modelOptions(alias) {
+  const decisions = new Set(state.modelMeta[alias] && state.modelMeta[alias].decision_models || []);
+  return (state.models[alias] || []).map(model => `<option value="${esc(model)}">${decisions.has(model) ? "Decision model" : ""}</option>`).join("");
 }
 function aliasesStatus(alias) {
   const meta = state.modelMeta[alias];
   if (!meta) return "";
-  const source = meta.source === "provider" ? "provider models" : "configured models";
+  const count = (meta.decision_models || []).length;
+  const source = (meta.source === "provider" ? "provider models" : "configured models") + (count ? " · " + count + " decision models" : "");
   return `${esc(source)}${meta.fetched_at ? " · " + esc(fmtTime(meta.fetched_at)) : ""}${meta.error ? ` <span class="badge warn">${esc(meta.error)}</span>` : ""}`;
 }
 const reasoningFallback = ["minimal", "low", "medium", "high", "xhigh", "max"];
@@ -1134,7 +1120,7 @@ function reasoningOptions(instance, model, current) {
   return `<option value="" ${defaultSelected ? "selected" : ""}>Default</option>${showNone ? `<option value="none" ${current === "none" ? "selected" : ""}>None</option>` : ""}${values.map(value => `<option value="${esc(value)}" ${current === value ? "selected" : ""}>${esc(reasoningLabel(value))}</option>`).join("")}`;
 }
 function aliasRowHtml(instance, key, model, reasoning) {
-  return `<tr><td><input class="alias-key" value="${esc(key)}" placeholder="e.g. fast"></td><td><select class="alias-model" aria-label="Model target">${modelOptions(instance.alias, model)}</select></td><td><select class="alias-reasoning">${reasoningOptions(instance, model, reasoning)}</select></td><td><button class="danger-ghost btn-sm" type="button" data-action="alias-remove">Remove</button></td></tr>`;
+  return `<tr><td><input class="alias-key" value="${esc(key)}" placeholder="e.g. fast"></td><td><input class="alias-model" type="text" list="model-options-${domId(instance.alias)}" aria-label="Model target" value="${esc(model)}" placeholder="Type to search models" autocomplete="off"></td><td><select class="alias-reasoning">${reasoningOptions(instance, model, reasoning)}</select></td><td><button class="danger-ghost btn-sm" type="button" data-action="alias-remove">Remove</button></td></tr>`;
 }
 function aliasesHtml(instance) {
   const entries = Object.entries(instance.model_aliases || {}).sort((a, b) => a[0].localeCompare(b[0]));
@@ -1295,7 +1281,7 @@ function instanceHtml(instance) {
       <span class="instance-actions"><button class="ghost btn-sm" type="button" data-action="edit-instance" data-alias="${esc(instance.alias)}">Edit</button><button class="danger-ghost btn-sm" type="button" data-action="delete-instance" data-alias="${esc(instance.alias)}">Delete</button></span>
     </summary>
     <div class="instance-body">
-      <div class="instance-section"><div class="instance-section-head"><span class="section-title">Aliases</span><span id="models-status-${domId(instance.alias)}" class="muted" style="font-size:10px">${aliasesStatus(instance.alias)}</span><span class="spacer"></span><button class="ghost btn-sm" type="button" data-action="models-refresh" data-alias="${esc(instance.alias)}">Refresh models</button><button class="outline btn-sm" type="button" data-action="alias-add" data-alias="${esc(instance.alias)}">+ Add alias</button></div><table class="aliases-table"><thead><tr><th>Alias name</th><th>Model target</th><th>Reasoning</th><th></th></tr></thead><tbody id="aliases-body-${domId(instance.alias)}">${aliasesHtml(instance)}</tbody></table></div>
+      <div class="instance-section"><div class="instance-section-head"><span class="section-title">Aliases</span><span id="models-status-${domId(instance.alias)}" class="muted" style="font-size:10px">${aliasesStatus(instance.alias)}</span><span class="spacer"></span><button class="ghost btn-sm" type="button" data-action="models-refresh" data-alias="${esc(instance.alias)}">Refresh models</button><button class="outline btn-sm" type="button" data-action="alias-add" data-alias="${esc(instance.alias)}">+ Add alias</button></div><table class="aliases-table"><thead><tr><th>Alias name</th><th>Model target</th><th>Reasoning</th><th></th></tr></thead><tbody id="aliases-body-${domId(instance.alias)}">${aliasesHtml(instance)}</tbody></table><datalist id="model-options-${domId(instance.alias)}">${modelOptions(instance.alias)}</datalist></div>
       ${pluginListHtml(instance)}${oauthAccountHtml(instance)}${connectionHtml(instance)}
       <div class="instance-footer"><span class="muted" style="font-size:10px">Changes are staged until saved.</span><span class="spacer"></span><button class="ghost btn-sm" type="button" data-action="instance-cancel" data-alias="${esc(instance.alias)}">Cancel</button><button class="btn-sm" type="button" data-action="instance-save" data-alias="${esc(instance.alias)}">Save changes</button></div>
     </div>
@@ -1357,7 +1343,7 @@ async function loadModels(alias, refresh) {
   try {
     const data = await api("/api/instances/" + encodeURIComponent(alias) + "/models" + (refresh ? "?refresh=1" : ""));
     state.models[alias] = data.models || [];
-    state.modelMeta[alias] = { source: data.source || "config", fetched_at: data.fetched_at || "", error: data.error || "" };
+    state.modelMeta[alias] = { source: data.source || "config", decision_models: data.decision_models || [], fetched_at: data.fetched_at || "", error: data.error || "" };
   } catch (error) {
     const instance = state.instances.find(item => item.alias === alias);
     state.models[alias] = instance && instance.models || [];
@@ -1365,11 +1351,9 @@ async function loadModels(alias, refresh) {
   }
 }
 function updateModelDom(alias) {
-  const body = $("aliases-body-" + domId(alias)), status = $("models-status-" + domId(alias));
-  if (body) body.querySelectorAll(".alias-model").forEach(select => {
-    const current = select.value;
-    select.innerHTML = modelOptions(alias, current);
-  });
+  const status = $("models-status-" + domId(alias));
+  const options = $("model-options-" + domId(alias));
+  if (options) options.innerHTML = modelOptions(alias);
   if (status) status.innerHTML = aliasesStatus(alias);
 }
 async function loadProviders() {
@@ -1639,8 +1623,13 @@ function responseHtml(request, rows, toolResults) {
 }
 function traceWindowHtml(request, rows, messages, toolResults) {
   const status = Number(request.status_code || 0), ok = status >= 200 && status < 300;
-  const usage = parsed(request.usage), usageLabel = usage && typeof usage === "object" ? ` · ${usage.prompt_tokens || 0} in / ${usage.completion_tokens || 0} out` : "";
+  const usage = parsed(request.usage), usageLabel = usage && typeof usage === "object" ? ` · ${usage.prompt_tokens ?? usage.input_tokens ?? 0} in / ${usage.completion_tokens ?? usage.output_tokens ?? 0} out` : "";
   let html = `<article class="trace-window"><div class="trace-window-head"><strong>Request #${esc(request.seq)}</strong><span class="muted">${esc(request.alias)}/${esc(request.model)} · ${esc(status || "—")} · ${esc(request.duration_ms || 0)} ms${esc(usageLabel)}</span><span class="spacer"></span><span class="badge ${ok ? "ok" : "err"}">${ok ? "OK" : "ERROR"}</span>${request.truncated ? `<span class="badge warn">truncated</span>` : ""}</div>`;
+  if (request.endpoint === "/v1/decisions") {
+    const decision = parsed(request.request_json), result = parsed(request.response_json);
+    html += `<div class="trace-message user"><span class="message-role">decision state</span><pre>${esc(jsonText(decision && decision.state))}</pre><span class="message-role">questions</span><pre>${esc(jsonText(decision && decision.questions))}</pre></div>`;
+    if (result && result.answers) html += `<div class="trace-message assistant"><span class="message-role">decision answers</span><pre>${esc(jsonText(result.answers))}</pre></div>`;
+  }
   messages.forEach(message => { html += messageHtml(message); });
   html += responseHtml(request, rows, toolResults);
   if (request.error) { const error = typeof request.error === "object" ? request.error.message || request.error.code : request.error; html += `<div class="trace-message tool"><span class="message-role">request error</span>${esc(error)}</div>`; }
@@ -1789,7 +1778,6 @@ async function toggleGlobalPlugin(name, enabled) {
 
 /* Plugin configuration (driven by the plugin's config_fields metadata) */
 let pluginConfigCtx = null; // { name, fields } for the open config dialog
-let filePickerField = null; // config field the file picker feeds
 
 async function openPluginConfig(name) {
   const info = pluginInfo(name) || { name };
@@ -1818,7 +1806,6 @@ function pluginFieldHtml(field, value) {
     control = `<select id="${id}">${options.map(opt => `<option value="${esc(opt)}"${current === opt ? " selected" : ""}>${esc(opt)}</option>`).join("")}</select>`;
   } else if (field.kind === "string_list") {
     control = `<textarea id="${id}" rows="6" spellcheck="false">${esc(Array.isArray(value) ? value.join("\n") : "")}</textarea>`;
-    if (field.picker) control += `<div class="picker-row"><button class="outline btn-sm" type="button" data-action="pick-file" data-field="${esc(field.name)}">Browse…</button></div>`;
   } else if (field.kind === "number") {
     control = `<input id="${id}" type="number" value="${value == null ? "" : esc(value)}">`;
   } else {
@@ -1854,50 +1841,9 @@ async function savePluginConfig() {
     renderSettings();
     toast(name + " configuration saved", "success");
   } catch (error) {
-    // Config errors (missing file, bad line range, unknown on_match) surface
-    // here from the build-time validation the PATCH performs.
     $("plugin-config-status").textContent = error.message;
     toast(error.message, "error");
   }
-}
-
-/* File picker: a browser cannot expose real host paths from a file input,
-   so the gateway lists its own filesystem (names only) via /api/fs/list. */
-async function openFilePicker(fieldName) {
-  filePickerField = fieldName;
-  $("file-picker-dialog").showModal();
-  await loadFilePicker("");
-}
-
-async function loadFilePicker(dir) {
-  const list = $("file-picker-list");
-  list.innerHTML = `<div class="muted">Loading…</div>`;
-  try {
-    const data = await api("/api/fs/list?dir=" + encodeURIComponent(dir || ""));
-    $("file-picker-path").textContent = data.path || "";
-    const rows = [];
-    if (data.parent) rows.push(`<button type="button" data-action="picker-open" data-dir="${esc(data.parent)}">↩ ..</button>`);
-    for (const entry of data.entries || []) {
-      const full = (data.path.endsWith("/") ? data.path : data.path + "/") + entry.name;
-      rows.push(entry.dir
-        ? `<button type="button" data-action="picker-open" data-dir="${esc(full)}">📁 ${esc(entry.name)}</button>`
-        : `<button type="button" data-action="picker-file" data-path="${esc(full)}">📄 ${esc(entry.name)}</button>`);
-    }
-    list.innerHTML = rows.join("") || `<div class="muted">Empty directory.</div>`;
-    if (data.truncated) list.innerHTML += `<div class="muted">Showing the first ${data.entries.length} entries.</div>`;
-  } catch (error) {
-    list.innerHTML = `<div class="muted">${esc(error.message)}</div>`;
-  }
-}
-
-function choosePickedFile(path) {
-  const el = $("pf-" + domId(filePickerField));
-  if (el) {
-    const lines = el.value.split("\n").map(entry => entry.trim()).filter(Boolean);
-    if (!lines.includes(path)) lines.push(path);
-    el.value = lines.join("\n");
-  }
-  $("file-picker-dialog").close();
 }
 
 /* Event delegation */
@@ -1953,10 +1899,6 @@ document.addEventListener("click", event => {
     case "plugin-config": openPluginConfig(target.dataset.name); break;
     case "close-plugin-config": $("plugin-config-dialog").close(); break;
     case "save-plugin-config": savePluginConfig(); break;
-    case "pick-file": openFilePicker(target.dataset.field); break;
-    case "close-file-picker": $("file-picker-dialog").close(); break;
-    case "picker-open": loadFilePicker(target.dataset.dir); break;
-    case "picker-file": choosePickedFile(target.dataset.path); break;
   }
 });
 document.addEventListener("click", event => {
@@ -2049,23 +1991,32 @@ function initResizers() {
 }
 
 async function loadAll(openFirst) {
-  const results = await Promise.allSettled([loadProviders(), loadSessions(openFirst), loadUsage(), loadStatus(), api("/api/settings").then(settings => { state.settings = settings; renderGatewaySetup(); })]);
+  const results = await Promise.allSettled([
+    loadProviders(),
+    loadSessions(openFirst),
+    loadUsage(),
+    loadStatus(),
+    api("/api/settings").then(settings => {
+      state.settings = settings;
+      applyTheme(settings.ui_theme || state.theme || "dark");
+      renderGatewaySetup();
+    })
+  ]);
   const failed = results.find(result => result.status === "rejected");
   if (failed) toast("Some gateway data could not be loaded", "error");
 }
 
 /* Initial paint */
 (function initTheme() {
-  let stored = "dark"; try { stored = localStorage.getItem("shimmer.theme") || "dark"; } catch {}
+  let stored = "dark";
+  try { stored = localStorage.getItem("shimmer.theme") || "dark"; } catch {}
   applyTheme(stored);
-  api("/api/settings").then(settings => { state.settings = settings; applyTheme(settings.ui_theme || stored); renderGatewaySetup(); }).catch(() => {});
 })();
 initResizers();
 state.railPrefs = readRailPreferences();
 applyRailVisibility();
 loadAll(false);
 setInterval(loadStatus, 15000);
-window.addEventListener("resize", () => {});
 if (location.hash.startsWith("#session=")) {
   try { const id = decodeURIComponent(location.hash.slice(9)); if (id) openSession(id); } catch {}
 }

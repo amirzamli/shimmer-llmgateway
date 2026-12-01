@@ -1,6 +1,6 @@
 // Command gateway is the capture-only LLM gateway: it loads gateway.toml,
-// opens the SQLite capture store, and serves the §4 HTTP surface on each of
-// the configured listen addresses.
+// opens the SQLite capture store, and serves the HTTP surface on each
+// configured listen address.
 package main
 
 import (
@@ -74,7 +74,6 @@ func main() {
 		logger.Error("store_open_failed", map[string]any{"store": cfg.Store, "error": err.Error()})
 		os.Exit(1)
 	}
-	defer st.Close()
 	st.SetRetention(cfg.RetentionDays)
 
 	// SIGINT/SIGTERM cancel ctx so the shutdown path at the bottom runs:
@@ -160,43 +159,10 @@ func main() {
 		_ = httpServer.Shutdown(shutdownCtx)
 	}
 	if err := srv.Close(); err != nil {
-		logger.Warn("append_log_close_failed", map[string]any{"error": err.Error()})
+		logger.Warn("server_close_failed", map[string]any{"error": err.Error()})
 	}
 	if err := st.Close(); err != nil {
 		logger.Warn("store_close_failed", map[string]any{"error": err.Error()})
 	}
 	logger.Info("shutdown_complete", nil)
-}
-
-// serveListeners runs one http.Server per address over handler, returning the
-// first error (including http.ErrServerClosed) from any of them. This is the
-// sequential serving path used by tests; main runs the same servers
-// concurrently so the process survives an individual listen failure and keeps
-// serving the surviving addresses.
-func serveListeners(addrs []string, handler http.Handler) error {
-	servers := make([]*http.Server, 0, len(addrs))
-	for _, addr := range addrs {
-		srv := &http.Server{Addr: addr, Handler: handler}
-		servers = append(servers, srv)
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			return err
-		}
-		go srv.Serve(ln) //nolint:errcheck // the returned error is not observable; Listen succeeded
-	}
-	for _, srv := range servers {
-		waitServed(srv)
-	}
-	return nil
-}
-
-// waitServed blocks until srv has served at least one connection; used by
-// tests to know the listener is accepting before issuing requests.
-func waitServed(srv *http.Server) <-chan struct{} {
-	done := make(chan struct{})
-	srv.RegisterOnShutdown(func() { close(done) })
-	go func() {
-		<-done
-	}()
-	return done
 }
