@@ -59,10 +59,7 @@ func TestExchangeSuccess(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	verifier, err := GenerateVerifier()
-	if err != nil {
-		t.Fatal(err)
-	}
+	verifier := testVerifier()
 	cfg := Config{Issuer: srv.URL}
 	tok, err := cfg.Exchange(context.Background(), srv.Client(), "the-auth-code", verifier)
 	if err != nil {
@@ -101,7 +98,7 @@ func TestExchangeUsesDefaultClientWhenNil(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	verifier, _ := GenerateVerifier()
+	verifier := testVerifier()
 	// Default client must reach the test server (it does not verify TLS for
 	// plain HTTP), so this exercises the nil-client fallback path.
 	tok, err := (Config{Issuer: srv.URL}).Exchange(context.Background(), nil, "code", verifier)
@@ -136,7 +133,7 @@ func TestExchangeHTTPErrorIsRedacted(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	verifier, _ := GenerateVerifier()
+	verifier := testVerifier()
 	_, err := (Config{Issuer: srv.URL}).Exchange(context.Background(), srv.Client(), code, verifier)
 	if err == nil {
 		t.Fatal("Exchange over 400 response: want error")
@@ -163,7 +160,7 @@ func TestExchangeUnknownProviderErrorCodeIsRedacted(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	verifier, _ := GenerateVerifier()
+	verifier := testVerifier()
 	_, err := (Config{Issuer: srv.URL}).Exchange(context.Background(), srv.Client(), "code", verifier)
 	if err == nil {
 		t.Fatal("Exchange over 400 response: want error")
@@ -180,7 +177,7 @@ func TestExchangeNonJSONErrorBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	verifier, _ := GenerateVerifier()
+	verifier := testVerifier()
 	_, err := (Config{Issuer: srv.URL}).Exchange(context.Background(), srv.Client(), "code", verifier)
 	if err == nil {
 		t.Fatal("Exchange over 500 response: want error")
@@ -200,7 +197,7 @@ func TestExchangeMalformedBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	verifier, _ := GenerateVerifier()
+	verifier := testVerifier()
 	_, err := (Config{Issuer: srv.URL}).Exchange(context.Background(), srv.Client(), "code", verifier)
 	if err == nil {
 		t.Fatal("Exchange with malformed body: want error")
@@ -216,7 +213,7 @@ func TestExchangeMissingAccessToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	verifier, _ := GenerateVerifier()
+	verifier := testVerifier()
 	_, err := (Config{Issuer: srv.URL}).Exchange(context.Background(), srv.Client(), "code", verifier)
 	if err == nil {
 		t.Fatal("Exchange without access_token: want error")

@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -154,18 +153,22 @@ func newMessagesTail(prev, cur []openAIMessage) []openAIMessage {
 	if len(prev) == 0 {
 		return cur
 	}
+	prevKeys := make([]string, len(prev))
+	for i, m := range prev {
+		prevKeys[i] = messageKey(m)
+	}
+	curKeys := make([]string, len(cur))
+	for j, m := range cur {
+		curKeys[j] = messageKey(m)
+	}
 
-	// dp[i][j] is the LCS length for prev[i:] and cur[j:]. Message counts are
-	// normally small even when individual system messages are large, so the
-	// straightforward O(n*m) table keeps the alignment deterministic and easy
-	// to audit.
 	dp := make([][]int, len(prev)+1)
 	for i := range dp {
 		dp[i] = make([]int, len(cur)+1)
 	}
 	for i := len(prev) - 1; i >= 0; i-- {
 		for j := len(cur) - 1; j >= 0; j-- {
-			if sameOpenAIMessage(prev[i], cur[j]) {
+			if prevKeys[i] == curKeys[j] {
 				dp[i][j] = dp[i+1][j+1] + 1
 			} else if dp[i+1][j] >= dp[i][j+1] {
 				dp[i][j] = dp[i+1][j]
@@ -178,7 +181,7 @@ func newMessagesTail(prev, cur []openAIMessage) []openAIMessage {
 	var fresh []openAIMessage
 	i, j := 0, 0
 	for i < len(prev) && j < len(cur) {
-		if sameOpenAIMessage(prev[i], cur[j]) {
+		if prevKeys[i] == curKeys[j] {
 			i++
 			j++
 			continue
@@ -194,14 +197,11 @@ func newMessagesTail(prev, cur []openAIMessage) []openAIMessage {
 	return fresh
 }
 
-// sameOpenAIMessage compares the fields that can change a model's view of a
-// chat message. Comparing tool calls as well as content matters when the
-// assistant response is echoed in the following request.
-func sameOpenAIMessage(a, b openAIMessage) bool {
-	return a.Role == b.Role && a.ToolCallID == b.ToolCallID && a.Name == b.Name &&
-		bytes.Equal(compactRaw(a.Content), compactRaw(b.Content)) &&
-		bytes.Equal(compactRaw(a.ToolCalls), compactRaw(b.ToolCalls)) &&
-		bytes.Equal(compactRaw(a.FunctionCall), compactRaw(b.FunctionCall))
+func messageKey(m openAIMessage) string {
+	return m.Role + "\x00" + m.ToolCallID + "\x00" + m.Name + "\x00" +
+		string(compactRaw(m.Content)) + "\x00" +
+		string(compactRaw(m.ToolCalls)) + "\x00" +
+		string(compactRaw(m.FunctionCall))
 }
 
 // assistantOpenAIMessage extracts the provider response in the same shape as

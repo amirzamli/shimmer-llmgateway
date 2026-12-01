@@ -112,7 +112,7 @@ func TestParseSpecExample(t *testing.T) {
 		t.Errorf("instance 2 plugins = %v, want [redact]", inst2.Plugins)
 	}
 	// Template list is the default for instances without a subset.
-	if got := inst2.EffectiveModels(cfg); !contains(got, "gpt-4o") || !contains(got, "gpt-4o-mini") {
+	if got := inst2.EffectiveModels(cfg); !slices.Contains(got, "gpt-4o") || !slices.Contains(got, "gpt-4o-mini") {
 		t.Errorf("instance 2 effective models = %v, want template defaults", got)
 	}
 }
@@ -504,7 +504,7 @@ models = ["custom-model"]
 	if openai.BaseURL != "http://example.com/v1" {
 		t.Errorf("openai base_url = %q, want override", openai.BaseURL)
 	}
-	if !contains(openai.Models, "custom-model") {
+	if !slices.Contains(openai.Models, "custom-model") {
 		t.Errorf("openai models = %v, want override to include custom-model", openai.Models)
 	}
 }

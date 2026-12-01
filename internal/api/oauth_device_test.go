@@ -16,10 +16,7 @@ import (
 )
 
 func TestOAuthDeviceLifecycle(t *testing.T) {
-	verifier, err := oauth.GenerateVerifier()
-	if err != nil {
-		t.Fatal(err)
-	}
+	verifier := strings.Repeat("v", 43)
 	var mu sync.Mutex
 	polls := 0
 	var exchangeForm url.Values

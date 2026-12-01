@@ -19,7 +19,7 @@ import (
 const (
 	modelsCacheTTL      = 5 * time.Minute
 	modelsFetchTimeout  = 10 * time.Second
-	modelsResponseLimit = 1 << 20 // 1 MiB
+	modelsResponseLimit = 16 << 20 // 16 MiB: large catalogs include descriptions/pricing
 	// modelsGenericError is the only error surfaced to the UI on a failed
 	// fetch; the /api/ surface is unauthenticated, so base_url/network detail
 	// goes to the gateway log only.
@@ -43,11 +43,12 @@ var modelsClient = &http.Client{
 // "provider" for a live fetch and "config" for configured-model fallback.
 // Error is the generic string above, present only on an actual fetch failure.
 type instanceModels struct {
-	Alias     string    `json:"alias"`
-	Models    []string  `json:"models"`
-	Source    string    `json:"source"`
-	FetchedAt time.Time `json:"fetched_at"`
-	Error     string    `json:"error,omitempty"`
+	Alias          string    `json:"alias"`
+	Models         []string  `json:"models"`
+	DecisionModels []string  `json:"decision_models,omitempty"`
+	Source         string    `json:"source"`
+	FetchedAt      time.Time `json:"fetched_at"`
+	Error          string    `json:"error,omitempty"`
 }
 
 // modelsCacheEntry is a cached fetch result keyed by instance alias. The
@@ -55,6 +56,7 @@ type instanceModels struct {
 // every request within the TTL.
 type modelsCacheEntry struct {
 	models    []string
+	decisions []string
 	fetchedAt time.Time
 	err       string
 }
@@ -105,7 +107,7 @@ func (a *API) fetchInstanceModels(cfg *config.Config, inst *config.Instance, ref
 		a.modelsMu.Lock()
 		if e, ok := a.modelsCache[inst.Alias]; ok && time.Since(e.fetchedAt) < modelsCacheTTL {
 			a.modelsMu.Unlock()
-			return instanceModels{Alias: inst.Alias, Models: e.models, Source: modelsSourceOf(e.err), FetchedAt: e.fetchedAt, Error: e.err}
+			return instanceModels{Alias: inst.Alias, Models: e.models, DecisionModels: e.decisions, Source: modelsSourceOf(e.err), FetchedAt: e.fetchedAt, Error: e.err}
 		}
 		a.modelsMu.Unlock()
 	}
@@ -116,7 +118,7 @@ func (a *API) fetchInstanceModels(cfg *config.Config, inst *config.Instance, ref
 	a.modelsCache[inst.Alias] = entry
 	a.modelsMu.Unlock()
 
-	return instanceModels{Alias: inst.Alias, Models: entry.models, Source: modelsSourceOf(entry.err), FetchedAt: entry.fetchedAt, Error: entry.err}
+	return instanceModels{Alias: inst.Alias, Models: entry.models, DecisionModels: entry.decisions, Source: modelsSourceOf(entry.err), FetchedAt: entry.fetchedAt, Error: entry.err}
 }
 
 // flightModelsFetch is a small singleflight for provider /models fetches:
@@ -136,10 +138,13 @@ func (a *API) flightModelsFetch(cfg *config.Config, inst *config.Instance) model
 	a.modelsFlight[inst.Alias] = c
 	a.modelsMu.Unlock()
 
-	models, fetchedAt, err := a.fetchProviderModels(cfg, inst)
-	entry := modelsCacheEntry{models: models, fetchedAt: fetchedAt, err: err}
+	models, decisions, fetchedAt, err := a.fetchProviderModels(cfg, inst)
+	entry := modelsCacheEntry{models: models, decisions: decisions, fetchedAt: fetchedAt, err: err}
 	if err != "" {
 		entry.models = inst.EffectiveModels(cfg)
+		if tmpl := cfg.Templates[inst.Template]; tmpl != nil && config.IsDecisionStyle(tmpl.Style) {
+			entry.decisions = entry.models
+		}
 	}
 	c.entry = entry
 	close(c.done)
@@ -159,73 +164,117 @@ func (a *API) invalidateModels(alias string) {
 	a.modelsMu.Unlock()
 }
 
-// fetchProviderModels GETs <base_url>/models and parses the OpenAI list shape
-// {"data":[{"id":"..."}]}, trimming each id. It returns the fetched ids, the
-// fetch time, and the generic error string ("" on success). All failure detail
-// is logged here and replaced with the generic string for the caller.
-func (a *API) fetchProviderModels(cfg *config.Config, inst *config.Instance) ([]string, time.Time, string) {
+// DiscoverModels shares the dashboard catalog cache with the gateway model list.
+// Decision-only providers classify their configured fallback models as decisions too.
+func (a *API) DiscoverModels(cfg *config.Config, inst *config.Instance, refresh bool) ([]string, []string) {
+	result := a.fetchInstanceModels(cfg, inst, refresh)
+	if tmpl := cfg.Templates[inst.Template]; tmpl != nil && config.IsDecisionStyle(tmpl.Style) {
+		return result.Models, result.Models
+	}
+	return result.Models, result.DecisionModels
+}
+
+type providerModel struct {
+	ID           string `json:"id"`
+	Architecture struct {
+		OutputModalities []string `json:"output_modalities"`
+	} `json:"architecture"`
+}
+
+// fetchProviderModels merges OpenRouter's chat and decision catalogs. Native
+// TypeSafe catalogs use models[].name rather than OpenAI's data[].id.
+func (a *API) fetchProviderModels(cfg *config.Config, inst *config.Instance) ([]string, []string, time.Time, string) {
 	tmpl, ok := cfg.Templates[inst.Template]
 	if !ok {
-		a.logger.Error("models_fetch_no_template", map[string]any{"alias": inst.Alias, "template": inst.Template})
-		return nil, time.Now(), modelsGenericError
+		return nil, nil, time.Now(), modelsGenericError
 	}
-	// Mirror the gateway's buildUpstream URL construction.
-	url := strings.TrimRight(tmpl.BaseURL, "/") + "/models"
-
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	modelURL := strings.TrimRight(tmpl.BaseURL, "/") + "/models"
+	catalog, err := a.fetchModelCatalog(cfg, inst, modelURL)
 	if err != nil {
-		a.logger.Error("models_fetch_build_request", map[string]any{"alias": inst.Alias, "url": url, "error": err.Error()})
-		return nil, time.Now(), modelsGenericError
+		a.logger.Warn("models_fetch_failed", map[string]any{"alias": inst.Alias, "error": err.Error()})
+		return nil, nil, time.Now(), modelsGenericError
+	}
+	ids, decisions := []string{}, []string{}
+	seen, decisionSeen := map[string]bool{}, map[string]bool{}
+	add := func(models []providerModel, decision bool) {
+		for _, model := range models {
+			id := strings.TrimSpace(model.ID)
+			if id == "" {
+				continue
+			}
+			if !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+			isDecision := decision || config.IsDecisionStyle(tmpl.Style)
+			for _, modality := range model.Architecture.OutputModalities {
+				if modality == "decisions" {
+					isDecision = true
+				}
+			}
+			if isDecision && !decisionSeen[id] {
+				decisions = append(decisions, id)
+				decisionSeen[id] = true
+			}
+		}
+	}
+	add(catalog, false)
+	if inst.Template == "openrouter" || strings.HasPrefix(tmpl.BaseURL, "https://openrouter.ai/") {
+		extra, err := a.fetchModelCatalog(cfg, inst, modelURL+"?output_modalities=decisions")
+		if err != nil {
+			// Preserve the ordinary catalog if the optional endpoint is unavailable.
+			a.logger.Warn("decision_models_fetch_failed", map[string]any{"alias": inst.Alias, "error": err.Error()})
+		} else {
+			add(extra, true)
+		}
+	}
+	return ids, decisions, time.Now(), ""
+}
+
+func (a *API) fetchModelCatalog(cfg *config.Config, inst *config.Instance, modelURL string) ([]providerModel, error) {
+	req, err := http.NewRequest(http.MethodGet, modelURL, nil)
+	if err != nil {
+		return nil, err
 	}
 	if key := a.fetchKey(cfg, inst); key != "" {
-		// Key precedence mirrors the gateway's resolvedKey: the api_key_env env
-		// var first, then the secrets file. An empty key is legitimate for
-		// keyless providers, so the fetch proceeds without Authorization.
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	// No inbound client exists on this path, so the probe always identifies
-	// itself with the gateway's constant UA instead of Go's "Go-http-client/1.1".
 	req.Header.Set("User-Agent", config.UserAgent)
-
 	resp, err := modelsClient.Do(req)
 	if err != nil {
-		a.logger.Error("models_fetch_request_failed", map[string]any{"alias": inst.Alias, "url": url, "error": err.Error()})
-		return nil, time.Now(), modelsGenericError
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		a.logger.Error("models_fetch_non_200", map[string]any{"alias": inst.Alias, "url": url, "status": resp.StatusCode})
-		return nil, time.Now(), modelsGenericError
+		return nil, fmt.Errorf("models HTTP %d", resp.StatusCode)
 	}
-
-	// Cap the response body at ~1 MiB, reading one extra byte to detect
-	// truncation before decoding.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsResponseLimit+1))
 	if err != nil {
-		a.logger.Error("models_fetch_read_failed", map[string]any{"alias": inst.Alias, "url": url, "error": err.Error()})
-		return nil, time.Now(), modelsGenericError
+		return nil, err
 	}
 	if len(body) > modelsResponseLimit {
-		a.logger.Error("models_fetch_body_too_large", map[string]any{"alias": inst.Alias, "url": url})
-		return nil, time.Now(), modelsGenericError
+		return nil, fmt.Errorf("models catalog exceeds size limit")
 	}
-
 	var payload struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data   []providerModel `json:"data"`
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		a.logger.Error("models_fetch_parse_failed", map[string]any{"alias": inst.Alias, "url": url, "error": err.Error()})
-		return nil, time.Now(), modelsGenericError
+		return nil, err
 	}
-	ids := make([]string, 0, len(payload.Data))
-	for _, d := range payload.Data {
-		if id := strings.TrimSpace(d.ID); id != "" {
-			ids = append(ids, id)
+	if payload.Data != nil {
+		return payload.Data, nil
+	}
+	if payload.Models != nil {
+		models := make([]providerModel, 0, len(payload.Models))
+		for _, m := range payload.Models {
+			models = append(models, providerModel{ID: m.Name})
 		}
+		return models, nil
 	}
-	return ids, time.Now(), ""
+	return nil, fmt.Errorf("unrecognized models catalog")
 }
 
 // fetchKey returns the provider key for an instance with §6.2 precedence: the
@@ -237,8 +286,6 @@ func (a *API) fetchKey(cfg *config.Config, inst *config.Instance) string {
 	return key
 }
 
-// modelsSourceOf maps a cached error to the response source: a successful
-// fetch is "provider", anything else is the "config" fallback.
 func (a *API) chatGPTCatalogModels(cfg *config.Config, inst *config.Instance) []string {
 	a.modelsMu.Lock()
 	catalog := a.catalog
@@ -246,45 +293,32 @@ func (a *API) chatGPTCatalogModels(cfg *config.Config, inst *config.Instance) []
 	if catalog == nil {
 		return nil
 	}
+	if len(inst.Models) > 0 {
+		return append([]string(nil), inst.Models...)
+	}
 	ids := catalog.ModelIDs("openai")
 	models := make([]string, 0, len(ids))
 	for _, id := range ids {
-		// Match OpenCode's current OAuth catalog policy: exclude Pro and the
-		// exact gpt-5.6 entry, but retain newer variants such as
-		// gpt-5.6-luna, gpt-5.6-sol, and gpt-6-luna.
 		if id == "gpt-5.5-pro" || id == "gpt-5.6" {
 			continue
 		}
-		if !strings.HasPrefix(id, "gpt-") {
-			continue
-		}
-		rest := strings.TrimPrefix(id, "gpt-")
-		majorText, minorText := rest, "0"
-		if dot := strings.IndexByte(rest, '.'); dot >= 0 {
-			majorText, minorText = rest[:dot], rest[dot+1:]
-		}
+		majorText, minorText := catalogVersionParts(id)
 		major, minor, ok := parseGPTCatalogVersion(majorText, minorText)
 		if ok && (major > 5 || (major == 5 && minor > 4)) {
 			models = append(models, id)
 		}
-	}
-	// An explicit instance model list remains a narrowing override. Otherwise
-	// retain configured ChatGPT models as well: the catalog can lag the current
-	// OpenCode-compatible names (for example gpt-6-luna).
-	if len(inst.Models) > 0 {
-		return append([]string(nil), inst.Models...)
 	}
 	seen := make(map[string]bool, len(models))
 	for _, id := range models {
 		seen[id] = true
 	}
 	for _, id := range inst.EffectiveModels(cfg) {
-		if id == "" || seen[id] {
+		if id == "" || seen[id] || id == "gpt-5.5-pro" || id == "gpt-5.6" {
 			continue
 		}
 		majorText, minorText := catalogVersionParts(id)
 		major, minor, ok := parseGPTCatalogVersion(majorText, minorText)
-		if ok && id != "gpt-5.5-pro" && id != "gpt-5.6" && (major > 5 || (major == 5 && minor > 4)) {
+		if ok && (major > 5 || (major == 5 && minor > 4)) {
 			models = append(models, id)
 			seen[id] = true
 		}

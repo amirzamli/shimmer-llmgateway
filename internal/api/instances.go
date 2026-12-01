@@ -209,10 +209,11 @@ func (a *API) handleInstancesCreate(w http.ResponseWriter, r *http.Request) {
 					return badRequest("template %q already exists (base_url %s) — pick a different alias or add the instance against that template", name, existing.BaseURL)
 				}
 				c.Templates[name] = &config.Template{
-					Name:    name,
-					BaseURL: req.BaseURL,
-					Style:   src.Style,
-					Models:  append([]string{}, src.Models...),
+					Name:         name,
+					BaseURL:      req.BaseURL,
+					Style:        src.Style,
+					DecisionPath: src.DecisionPath,
+					Models:       append([]string{}, src.Models...),
 				}
 				c.MarkUserTemplate(name)
 			}

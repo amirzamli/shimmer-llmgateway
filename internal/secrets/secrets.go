@@ -118,47 +118,27 @@ var (
 	// a legacy plaintext map.
 	ErrCorrupted = errors.New("secrets file is corrupted or unparseable")
 	// ErrInvalidMasterKey reports a malformed SHIMMER_MASTER_KEY value (bad
-	// base64 or decoded length ≠ 32 bytes). The env value itself is never
-	// echoed.
+	// base64 or decoded length != 32 bytes).
 	ErrInvalidMasterKey = errors.New("invalid or malformed SHIMMER_MASTER_KEY")
-	// ErrMigrationPending reports a secrets mutation attempted before the
-	// generated master key was acknowledged. Returning an error is safer than
-	// claiming success for a value that exists only in memory.
-	ErrMigrationPending = errors.New("secrets migration pending master-key acknowledgement")
 )
 
-// envelope is the on-disk encrypted format: the plaintext alias→key JSON map
-// wrapped in AES-256-GCM.
 type envelope struct {
 	Version    int    `json:"version"`
 	Nonce      string `json:"nonce"`
 	Ciphertext string `json:"ciphertext"`
 }
 
-// Store holds the alias→key mapping. It is safe for concurrent use.
+// Store holds the alias -> key mapping encrypted with AES-256-GCM.
 type Store struct {
-	mu   sync.RWMutex
-	path string
-	keys map[string]string
-
-	// masterKey is the working AES-256 key retained for the process lifetime;
-	// used by every persist. Never zeroed.
+	mu        sync.RWMutex
+	path      string
+	keys      map[string]string
 	masterKey []byte
-	// generatedKey is the one-time exposure copy (base64 std encoding) set
-	// only when the gateway generated the key (nil passed to Open); cleared by
-	// AckMasterKey.
-	generatedKey string
-	// pendingMigration is set when a legacy plaintext file was loaded with a
-	// generated key: the file stays plaintext on disk until AckMasterKey
-	// persists the encrypted form.
-	pendingMigration bool
 }
 
-// Open loads (or creates, with mode 0600) the secrets file at path. A nil
-// masterKey generates a fresh 32-byte key, exposed once via
-// GeneratedMasterKey; a non-nil key must be the decoded 32-byte AES-256 key
-// (validate the raw env value with ValidateMasterKey). Existing contents are
-// read when present; a missing or empty file is created encrypted-empty.
+// Open loads (or creates, mode 0600) the encrypted secrets file at path.
+// Existing non-empty files require a non-nil 32-byte masterKey; a nil key is
+// only accepted for a new/empty store (generating an ephemeral in-memory key).
 func Open(path string, masterKey []byte) (*Store, error) {
 	s := &Store{path: path, keys: map[string]string{}}
 	if masterKey == nil {
@@ -167,7 +147,6 @@ func Open(path string, masterKey []byte) (*Store, error) {
 			return nil, fmt.Errorf("secrets: generate master key: %w", err)
 		}
 		s.masterKey = key
-		s.generatedKey = base64.StdEncoding.EncodeToString(key)
 	} else {
 		s.masterKey = masterKey
 	}
@@ -183,7 +162,6 @@ func Open(path string, masterKey []byte) (*Store, error) {
 		return nil, fmt.Errorf("secrets: read %s: %w", path, err)
 	}
 	if len(data) == 0 {
-		// Empty file ≡ missing file: fresh empty store, encrypted on persist.
 		if err := s.persistLocked(); err != nil {
 			return nil, err
 		}
@@ -206,18 +184,13 @@ func Open(path string, masterKey []byte) (*Store, error) {
 		return s, nil
 	}
 
-	// Legacy plaintext alias→key map.
+	// Legacy plaintext map: requires SHIMMER_MASTER_KEY to migrate in place.
+	if masterKey == nil {
+		return nil, fmt.Errorf("secrets: %s: %w", path, ErrEncryptedWithoutKey)
+	}
 	if err := json.Unmarshal(data, &s.keys); err != nil {
 		return nil, fmt.Errorf("secrets: parse %s: %w", path, ErrCorrupted)
 	}
-	if masterKey == nil {
-		// Generated key: defer migration until AckMasterKey so a crash before
-		// ACK never destroys the only copy of real secrets (the file stays
-		// plaintext on disk until then).
-		s.pendingMigration = true
-		return s, nil
-	}
-	// Provided key: migrate in place immediately.
 	if err := s.persistLocked(); err != nil {
 		return nil, err
 	}
@@ -488,22 +461,9 @@ func (s *Store) Move(oldAlias, newAlias string, replacement *string) error {
 	return nil
 }
 
-// persistLocked encrypts keys into an envelope and writes the secrets file
-// with mode 0600 via an atomic temp-file + rename (the caller holds s.mu).
-// Legacy plaintext migration is deliberately deferred until AckMasterKey, so
-// a crash cannot replace the only recoverable copy with ciphertext encrypted
-// by a key that exists only in memory. Mutations are rejected while migration
-// is pending rather than being reported as durable when they are memory-only.
+// persistLocked encrypts keys into an envelope and atomically writes the
+// secrets file with mode 0600 (caller holds s.mu).
 func (s *Store) persistLocked() error {
-	if s.pendingMigration {
-		return ErrMigrationPending
-	}
-	return s.persistNowLocked()
-}
-
-// persistNowLocked always writes the encrypted envelope. It is used by
-// startup creation and AckMasterKey, which must bypass the migration barrier.
-func (s *Store) persistNowLocked() error {
 	data, err := encryptEnvelope(s.keys, s.masterKey)
 	if err != nil {
 		return err
@@ -517,15 +477,13 @@ func (s *Store) persistNowLocked() error {
 	tmpName := tmp.Name()
 	defer func() {
 		if tmpName != "" {
-			os.Remove(tmpName) //nolint:errcheck // best-effort cleanup on failure
+			os.Remove(tmpName) //nolint:errcheck
 		}
 	}()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
-	// Crash safety parity with config.WriteFile: fsync before rename so a
-	// power loss never leaves an empty/partial secrets file at the target.
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
@@ -533,7 +491,6 @@ func (s *Store) persistNowLocked() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	// 0600: only the gateway user may read the keys (§6.2).
 	if err := os.Chmod(tmpName, 0o600); err != nil {
 		return err
 	}
@@ -544,46 +501,7 @@ func (s *Store) persistNowLocked() error {
 	return nil
 }
 
-// GeneratedMasterKey returns the one-time exposure copy of a gateway-generated
-// master key (base64 std encoding), or false when no key was generated or it
-// has already been acknowledged.
-func (s *Store) GeneratedMasterKey() (string, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.generatedKey == "" {
-		return "", false
-	}
-	return s.generatedKey, true
-}
-
-// PendingMigration reports whether a legacy plaintext file is still on disk
-// awaiting the AckMasterKey migration.
-func (s *Store) PendingMigration() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.pendingMigration
-}
-
-// AckMasterKey clears the one-time exposure copy. When a legacy migration is
-// pending it first encrypts the in-memory map and atomic-persists it with the
-// working key; on persist failure the exposure copy is left intact so the
-// caller can retry.
-func (s *Store) AckMasterKey() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.pendingMigration {
-		if err := s.persistNowLocked(); err != nil {
-			return err
-		}
-		s.pendingMigration = false
-	}
-	s.generatedKey = ""
-	return nil
-}
-
-// MaskKey returns a masked form of key for display ("sk-…abcd"), keeping the
-// first three and last four characters. Very short keys are masked entirely so
-// the display never reveals the value.
+// MaskKey returns a masked form of key for display ("sk-…abcd").
 func MaskKey(key string) string {
 	if len(key) <= 8 {
 		return "••••••"

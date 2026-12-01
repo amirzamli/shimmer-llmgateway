@@ -91,6 +91,18 @@ Configure providers and instances in `gateway.toml` or from the dashboard.
 [`gateway.toml.example`](gateway.toml.example) contains a minimal configuration
 you can use as a starting point.
 
+For clients such as Commonplace with a separate typed decisions or **Decider
+endpoint** setting, use the full Shimmer URL, for example:
+
+```text
+http://127.0.0.1:8787/v1/decisions
+```
+
+Shimmer accepts typed decisions at `POST /v1/decisions`. Keep the ordinary
+OpenAI-compatible base URL at `http://127.0.0.1:8787/v1`. The OpenRouter path
+`/api/alpha/decisions` is used only for Shimmer's upstream forwarding; it is
+not a client-facing Shimmer route.
+
 ### OpenCode Harness
 
 The OpenCode harness does not automatically detect models exposed by the gateway. When
@@ -150,3 +162,104 @@ With `just`, common commands are `just fmt`, `just vet`, `just test`, and
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
+
+### Decision models
+
+Shimmer exposes `POST /v1/decisions` for direct TypeSafe/Jev, OpenRouter,
+and hosted or local providers implementing either compatible protocol.
+It forwards structured decisions; callers own thresholds and subsequent actions.
+
+Enable the built-in direct provider in your config:
+
+```toml
+[[instances]]
+alias = "typesafe"
+template = "typesafe"
+# Set TYPESAFE_API_KEY in the environment, or save a key for this instance in the UI.
+```
+
+Then call Shimmer (use your configured gateway port):
+
+```sh
+curl http://localhost:8787/v1/decisions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "typesafe/jev-latest",
+    "state": "The customer was charged twice.",
+    "questions": {
+      "billing": {"type": "noul", "instructions": "Is this a billing issue?"}
+    }
+  }'
+```
+
+The portable question types are `noul` (yes probability), `choice` (a
+`criteria` object with at least two named options), and `score` (a
+`criteria` array with at least two ordered rubric levels). Requests require
+a string, object, or array `state` and a non-empty `questions` object.
+Streaming and other question types are rejected. Provider/model-specific
+limits and media formats are validated upstream; media payloads are not
+converted between providers.
+
+With an enabled `openrouter` instance, select
+`openrouter/perplexity/pplx-decider-v1.3:free` or another supported decision
+model. The built-in template sends decisions to `/api/alpha/decisions` on
+the same origin, while chat continues to use its existing endpoint.
+
+Other compatible providers need configuration only:
+
+```toml
+[providers.local_decisions]
+base_url = "http://localhost:9000/v1"
+style = "systemone" # appends /systemone; "decisions" appends /decisions
+models = ["my-decision-model"]
+# api_key_env = "LOCAL_DECISION_API_KEY" # optional for a keyless local server
+# decision_path = "/custom/decide" # optional absolute path on the same origin
+
+[[instances]]
+alias = "local"
+template = "local_decisions"
+model_aliases = { fast = "my-decision-model" }
+```
+
+Select `local/fast` through the same Shimmer endpoint. A provider with a
+different request/response contract needs an additional protocol adapter.
+Custom templates can also be created through `POST /api/templates` using
+`style` and optional `decision_path`; both survive config write-back.
+Per-model `model_styles` can select a decision protocol on a mixed provider.
+A non-empty `decision_path` enables decision access on an existing chat
+template without changing its chat protocol. OAuth templates cannot enable it.
+
+Responses retain the native `model`, named `answers`, probability
+distributions, `usage`, and extra provider fields. Captures preserve client
+and upstream requests, structured responses, and upstream errors.
+`X-Session-Id`, model aliases, instance disabling, and capture opt-out work
+as for LLM traffic. Traces display state, questions, and answers; the inspection
+API/MCP can read their raw JSON. The model list includes `endpoints` metadata
+based on configured protocol capabilities; mixed-provider metadata does not
+guarantee that every upstream model supports every endpoint.
+
+Configured `redact` and `simple-redact` plugins apply to decisions.
+Chat-only `sanitize_tools` and `fill_reasoning_content` are skipped.
+Original unfiltered payloads remain in captures, as with chat traffic.
+Decision token usage is recorded from `input_tokens`/`output_tokens`.
+A nonnegative provider `usage.cost`, including zero, is stored as the
+reported total with no invented input/output cost breakdown. Otherwise normal
+price estimation applies, and unknown prices remain marked unpriced.
+
+Protocol references: [TypeSafe System One](https://docs.typesafe.ai/api/system-one)
+and [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions).
+
+Decision model discovery uses the same five-minute cache as the provider model
+picker. OpenRouter's default catalog is merged with
+`/models?output_modalities=decisions`, while direct TypeSafe catalogs accept
+`models[].name` as well as compatible providers' `data[].id`.
+The dashboard labels decision models in the target picker and shows their count.
+Use **Refresh models** to bypass the cache.
+
+`GET /v1/models` also discovers decision-capable providers, shares this cache,
+and accepts `?refresh=1`. An explicit instance `models` list remains a narrowing
+override for that endpoint. Discovered decision models advertise
+`endpoints: ["/v1/decisions"]`; configured aliases inherit that capability.
+Discovery does not rewrite the configured model list. If the supplemental
+OpenRouter decision catalog is unavailable, the ordinary catalog remains available
+and the failure is logged.

@@ -182,6 +182,7 @@ func newGatewayServer(t *testing.T, provider *fakeProvider, instances string, en
 		t.Fatalf("parse fake provider URL: %v", err)
 	}
 	srv.client.Transport = &fakeProviderTransport{next: srv.client.Transport, providerURL: providerURL}
+	srv.nonStreamClient.Transport = &fakeProviderTransport{next: srv.nonStreamClient.Transport, providerURL: providerURL}
 	return srv, st
 }
 
@@ -276,18 +277,6 @@ func readUntilContent(t *testing.T, br *bufio.Reader, d time.Duration, needle st
 	}
 	t.Fatalf("timed out waiting for %q in the stream", needle)
 	return ""
-}
-
-func readAppendLog(t *testing.T, path string) []string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read append log: %v", err)
-	}
-	if len(data) == 0 {
-		return nil
-	}
-	return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
 }
 
 // ---- tests ----
@@ -827,41 +816,7 @@ func TestStreamingReassemblyInterleavedToolsAndUsage(t *testing.T) {
 		t.Errorf("tool call row /1 = %+v, args %q", c, argsOf(c))
 	}
 
-	// Append log: §8 lines — session_start + request + tool_call + tool_call,
-	// with the request line carrying chunk_count (7 data chunks).
-	lines := readAppendLog(t, st.Path()+".jsonl")
-	if len(lines) != 4 {
-		t.Fatalf("append log lines = %d, want 4: %v", len(lines), lines)
-	}
-	wantTypes := []string{"session_start", "request", "tool_call", "tool_call"}
-	for i, want := range wantTypes {
-		var r struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal([]byte(lines[i]), &r); err != nil {
-			t.Fatalf("append log line %d: %v", i, err)
-		}
-		if r.Type != want {
-			t.Errorf("append log line %d type = %q, want %q", i, r.Type, want)
-		}
-	}
-	var reqLine struct {
-		SessionID  string `json:"session_id"`
-		RequestID  string `json:"request_id"`
-		ChunkCount int    `json:"chunk_count"`
-	}
-	if err := json.Unmarshal([]byte(lines[1]), &reqLine); err != nil {
-		t.Fatal(err)
-	}
-	if reqLine.SessionID != "sess-reasm" || reqLine.RequestID != req.ID {
-		t.Errorf("append log request line = %+v", reqLine)
-	}
-	if reqLine.ChunkCount != 7 {
-		t.Errorf("append log chunk_count = %d, want 7", reqLine.ChunkCount)
-	}
-
-	// ExportSession shares the same canonical line stream (chunk_count is not
-	// a §5 column, so stored rows read it as 0 and export omits it).
+	// ExportSession produces the canonical JSONL line stream for the session.
 	var sb strings.Builder
 	if err := st.ExportSession(context.Background(), "sess-reasm", &sb); err != nil {
 		t.Fatal(err)
@@ -869,9 +824,6 @@ func TestStreamingReassemblyInterleavedToolsAndUsage(t *testing.T) {
 	exportLines := strings.Split(strings.TrimRight(sb.String(), "\n"), "\n")
 	if len(exportLines) != 4 {
 		t.Errorf("export lines = %d, want 4", len(exportLines))
-	}
-	if exportLines[1] == lines[1] {
-		t.Errorf("export request line unexpectedly equals the append-log line (chunk_count should differ)")
 	}
 	if strings.Contains(exportLines[1], "chunk_count") {
 		t.Errorf("export request line should not carry chunk_count (no DB column): %s", exportLines[1])

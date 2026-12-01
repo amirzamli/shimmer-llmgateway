@@ -202,32 +202,55 @@ func (s *Store) BackfillCosts(ctx context.Context, fn func(model, provider strin
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	updated := 0
+	type pending struct {
+		id string
+		bc BackfilledCost
+	}
+	var updates []pending
 	for rows.Next() {
 		var id, model, provider string
 		var usage []byte
 		if err := rows.Scan(&id, &model, &provider, &usage); err != nil {
-			return updated, err
+			rows.Close()
+			return 0, err
 		}
-		bc := fn(model, provider, usage)
-		if !bc.Priced {
-			continue
+		if bc := fn(model, provider, usage); bc.Priced {
+			updates = append(updates, pending{id: id, bc: bc})
 		}
-		res, err := s.db.ExecContext(ctx, `UPDATE requests SET
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	if len(updates) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	updated := 0
+	for _, u := range updates {
+		res, err := tx.ExecContext(ctx, `UPDATE requests SET
 			prompt_tokens = ?, completion_tokens = ?, cached_tokens = ?,
 			cost_input = ?, cost_output = ?, cost_cache_read = ?, cost_cache_write = ?, cost_total = ?,
 			cost_priced = 1, cost_schema = ?
 			WHERE id = ? AND cost_priced = 0`,
-			bc.PromptTokens, bc.CompletionTokens, bc.CachedTokens,
-			bc.Input, bc.Output, bc.CacheRead, bc.CacheWrite, bc.Total,
-			bc.Schema, id)
+			u.bc.PromptTokens, u.bc.CompletionTokens, u.bc.CachedTokens,
+			u.bc.Input, u.bc.Output, u.bc.CacheRead, u.bc.CacheWrite, u.bc.Total,
+			u.bc.Schema, u.id)
 		if err != nil {
-			return updated, err
+			return 0, err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			updated++
 		}
 	}
-	return updated, rows.Err()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
 }

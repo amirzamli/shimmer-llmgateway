@@ -147,22 +147,19 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/instances/{alias}/oauth/device/status", a.handleOAuthDeviceStatus)
 	mux.HandleFunc("GET /api/instances/{alias}/oauth/status", a.handleOAuthStatus)
 	mux.HandleFunc("DELETE /api/instances/{alias}/oauth", a.handleOAuthDisconnect)
-	mux.HandleFunc("GET /api/quota", a.handleQuota)
+	mux.HandleFunc("GET /api/quota", func(w http.ResponseWriter, r *http.Request) {
+		refresh := r.URL.Query().Get("refresh") == "1"
+		writeJSON(w, http.StatusOK, map[string]any{"quota": a.quota.List(r.Context(), refresh)})
+	})
 	mux.HandleFunc("GET /api/settings", a.handleSettingsGet)
 	mux.HandleFunc("PATCH /api/settings", a.handleSettingsPatch)
 	mux.HandleFunc("GET /api/plugins", a.handlePluginsList)
 	mux.HandleFunc("PATCH /api/plugins/{name}", a.handlePluginPatch)
-	// Server-side file picker for plugins that reference paths on the gateway
-	// host (browser file inputs cannot expose real paths): directory listings
-	// only, no file contents.
-	mux.HandleFunc("GET /api/fs/list", a.handleFsList)
 	mux.HandleFunc("GET /api/sessions", a.handleSessionsList)
 	mux.HandleFunc("GET /api/sessions/{id}", a.handleSessionGet)
 	mux.HandleFunc("GET /api/sessions/{id}/export", a.handleSessionExport)
 	mux.HandleFunc("GET /api/usage", a.handleUsage)
 	mux.HandleFunc("GET /api/status", a.handleStatus)
-	mux.HandleFunc("GET /api/secrets/master-key", a.handleMasterKeyGet)
-	mux.HandleFunc("POST /api/secrets/master-key/ack", a.handleMasterKeyAck)
 	// Any other /api/* path or method is a 404 JSON error, never an HTML
 	// "page not found".
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

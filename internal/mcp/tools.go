@@ -111,7 +111,7 @@ func (s *Server) registerTools() {
 		},
 		{
 			name:        "export_session",
-			description: "Export a session in the §8 canonical JSONL eval-fixture format (messages-only replay): session_start, request, tool_call, tool_result, error records.",
+			description: "Export a session in canonical JSONL eval-fixture format (messages-only replay): session_start, request, tool_call, tool_result, error records.",
 			inputSchema: objectSchema(map[string]any{
 				"session_id": schemaProp("string"),
 			}, []string{"session_id"}),
@@ -132,31 +132,8 @@ func (s *Server) registerTools() {
 			}, []string{"query"}),
 			handler: (*Server).handleSearchConversations,
 		},
-		{
-			name:        "validate_tool_call",
-			description: "Diffs a tool call's emitted arguments against the client-declared schemas in the originating request: {ok, unknown_params, missing_required, type_mismatches, nearest_params} with Levenshtein-based nearest-param suggestions. Accepts tool_call_id (the §5 row id, e.g. req-1/0) OR session_id+seq; the request form validates every tool call that request emitted (one call returns one object, several return a JSON array).",
-			inputSchema: objectSchema(map[string]any{
-				"session_id":   schemaProp("string"),
-				"seq":          schemaProp("integer"),
-				"tool_call_id": schemaProp("string"),
-			}, nil),
-			handler: (*Server).handleValidateToolCall,
-		},
-		{
-			name:        "classify_failure",
-			description: "Classifies a tool call as SUCCESS / RECOVERABLE / BLIND_ERROR with reason keywords (taxonomy derived from §5 + §4.2's unknown-alias exemplar; the referenced report does not exist — the mapping is documented in analysis.go). Caches verdict + annotation back to tool_calls (§5 pull model); later calls return the cached verdict unless refresh=true. Accepts tool_call_id OR session_id+seq.",
-			inputSchema: objectSchema(map[string]any{
-				"session_id":   schemaProp("string"),
-				"seq":          schemaProp("integer"),
-				"tool_call_id": schemaProp("string"),
-				"refresh":      schemaProp("boolean"),
-			}, nil),
-			handler: (*Server).handleClassifyFailure,
-		},
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.tools = make(map[string]tool, len(tools))
 	s.toolOrder = make([]string, 0, len(tools))
 	for _, t := range tools {

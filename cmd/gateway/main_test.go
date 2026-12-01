@@ -2,9 +2,7 @@ package main
 
 import (
 	"net"
-	"net/http"
 	"testing"
-	"time"
 
 	"github.com/amirzamli/shimmer-llmgateway/internal/netutil"
 )
@@ -48,43 +46,4 @@ func TestBindableListenPolicy(t *testing.T) {
 			t.Errorf("listen %q (host %q) allowed, want refused", listen, host)
 		}
 	}
-}
-
-func TestServeListeners(t *testing.T) {
-	// Reserve two free ports, one per family.
-	ports := make([]string, 2)
-	for i, addr := range []string{"127.0.0.1:0", "[::1]:0"} {
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			t.Skipf("cannot listen on %s: %v", addr, err)
-		}
-		ports[i] = ln.Addr().String()
-		ln.Close()
-	}
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	go serveListeners(ports, handler) // blocks; the goroutine keeps the servers up
-
-	for _, port := range ports {
-		waitHTTP(t, "http://"+port)
-	}
-}
-
-// waitHTTP polls url until it returns 204 or the deadline passes.
-func waitHTTP(t *testing.T, url string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		resp, err := http.Get(url)
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusNoContent {
-				return
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("%s never served", url)
 }

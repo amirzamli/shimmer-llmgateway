@@ -10,10 +10,11 @@ import (
 
 // templateView is the §6.2 GET /api/templates item.
 type templateView struct {
-	Name    string `json:"name"`
-	BaseURL string `json:"base_url"`
-	// Style is the upstream protocol: "openai" (default), "anthropic", or
-	// "responses".
+	Name         string `json:"name"`
+	BaseURL      string `json:"base_url"`
+	DecisionPath string `json:"decision_path,omitempty"`
+	// Style selects chat (openai, anthropic, responses) or decision
+	// (systemone, decisions) protocols.
 	Style     string   `json:"style"`
 	APIKeyEnv string   `json:"api_key_env"`
 	Models    []string `json:"models"`
@@ -34,7 +35,7 @@ type templateView struct {
 }
 
 func templateViewOf(t *config.Template) templateView {
-	return templateView{Name: t.Name, BaseURL: t.BaseURL, Style: styleOf(t.Style), APIKeyEnv: t.APIKeyEnv, Models: t.Models, OAuth: t.OAuth, ModelStyles: t.ModelStyles, ModelReasoningOptions: t.ModelReasoningOptions, Docs: t.Docs}
+	return templateView{Name: t.Name, BaseURL: t.BaseURL, DecisionPath: t.DecisionPath, Style: styleOf(t.Style), APIKeyEnv: t.APIKeyEnv, Models: t.Models, OAuth: t.OAuth, ModelStyles: t.ModelStyles, ModelReasoningOptions: t.ModelReasoningOptions, Docs: t.Docs}
 }
 
 // styleOf normalizes an empty style to the "openai" default for the UI.
@@ -63,12 +64,13 @@ func (a *API) handleTemplatesList(w http.ResponseWriter, r *http.Request) {
 
 // templateCreateReq is the POST /api/templates body.
 type templateCreateReq struct {
-	Name      string   `json:"name"`
-	BaseURL   string   `json:"base_url"`
-	Style     string   `json:"style"`
-	APIKeyEnv string   `json:"api_key_env"`
-	Models    []string `json:"models"`
-	Docs      string   `json:"docs"`
+	Name         string   `json:"name"`
+	BaseURL      string   `json:"base_url"`
+	DecisionPath string   `json:"decision_path"`
+	Style        string   `json:"style"`
+	APIKeyEnv    string   `json:"api_key_env"`
+	Models       []string `json:"models"`
+	Docs         string   `json:"docs"`
 }
 
 // handleTemplatesCreate adds a custom template. The name must match the §4.2
@@ -89,8 +91,8 @@ func (a *API) handleTemplatesCreate(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
 		return
 	}
-	if req.Style != "" && req.Style != config.StyleOpenAI && req.Style != config.StyleAnthropic && req.Style != config.StyleResponses {
-		a.writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "style must be \"openai\", \"anthropic\", \"responses\", or empty")
+	if req.Style != "" && req.Style != config.StyleOpenAI && req.Style != config.StyleAnthropic && req.Style != config.StyleResponses && !config.IsDecisionStyle(req.Style) {
+		a.writeError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "style must be \"openai\", \"anthropic\", \"responses\", \"systemone\", \"decisions\", or empty")
 		return
 	}
 	err := a.update(func(c *config.Config) error {
@@ -98,12 +100,13 @@ func (a *API) handleTemplatesCreate(w http.ResponseWriter, r *http.Request) {
 			return badRequest("template %q already exists", req.Name)
 		}
 		c.Templates[req.Name] = &config.Template{
-			Name:      req.Name,
-			BaseURL:   req.BaseURL,
-			Style:     req.Style,
-			APIKeyEnv: req.APIKeyEnv,
-			Models:    req.Models,
-			Docs:      req.Docs,
+			Name:         req.Name,
+			BaseURL:      req.BaseURL,
+			DecisionPath: req.DecisionPath,
+			Style:        req.Style,
+			APIKeyEnv:    req.APIKeyEnv,
+			Models:       req.Models,
+			Docs:         req.Docs,
 		}
 		c.MarkUserTemplate(req.Name)
 		return nil
