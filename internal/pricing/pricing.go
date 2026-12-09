@@ -1,8 +1,9 @@
 // Package pricing provides per-model token rates (USD per 1M tokens) used to
 // estimate the cost of captured traffic. The table is GENERATED from the
-// models.dev catalog (https://models.dev/api.json) by cmd/genpricing and
-// loaded from disk at startup (never embedded in the binary); regenerate with
-// `just update-prices` (or go run ./cmd/genpricing) and restart the gateway.
+// models.dev catalog (https://models.dev/api.json) by `cmd/gateway -update-prices`
+// and loaded from disk at startup (never embedded in the binary); regenerate with
+// `just update-prices` (or go run ./cmd/gateway -update-prices) and restart the
+// gateway (or refresh live from the dashboard).
 //
 // The table is provider-keyed: the same model id can carry different prices on
 // different providers (e.g. DeepSeek's own API vs an aggregator reselling it),
@@ -29,8 +30,8 @@ import (
 )
 
 // DefaultPath is where the gateway looks for the generated pricing table,
-// relative to the working directory: the same path cmd/genpricing (the
-// `update-prices` justfile target) writes by default, so generating and
+// relative to the working directory: the same path `cmd/gateway -update-prices`
+// (the `update-prices` justfile target) writes by default, so generating and
 // running from the repo root needs no configuration.
 const DefaultPath = "internal/pricing/models.json"
 
@@ -105,13 +106,13 @@ func Load(path string) (*Table, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("pricing: no pricing table at %s (generate one with `just update-prices`, or go run ./cmd/genpricing)", path)
+			return nil, fmt.Errorf("pricing: no pricing table at %s (generate one with `just update-prices`, or go run ./cmd/gateway -update-prices)", path)
 		}
 		return nil, fmt.Errorf("pricing: read %s: %w", path, err)
 	}
 	t, err := parse(data)
 	if err != nil {
-		return nil, fmt.Errorf("pricing: %w (regenerate the table with `just update-prices`, or go run ./cmd/genpricing)", err)
+		return nil, fmt.Errorf("pricing: %w (regenerate the table with `just update-prices`, or go run ./cmd/gateway -update-prices)", err)
 	}
 	return t, nil
 }

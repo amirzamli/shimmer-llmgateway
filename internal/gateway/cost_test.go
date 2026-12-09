@@ -1,10 +1,16 @@
 package gateway
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/amirzamli/shimmer-llmgateway/internal/pricing"
 	"github.com/amirzamli/shimmer-llmgateway/internal/store"
@@ -159,5 +165,169 @@ func TestEstimateCostProviderAware(t *testing.T) {
 	}
 	if rec.CostSchema == "" || len(rec.CostSchema) <= len("models.dev@") {
 		t.Errorf("CostSchema = %q, want the models.dev@<date> stamp", rec.CostSchema)
+	}
+}
+
+func TestPricingRefreshAPI(t *testing.T) {
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{
+			"openai": {
+				"id": "openai",
+				"name": "OpenAI",
+				"models": {
+					"gpt-4o": {
+						"id": "gpt-4o",
+						"name": "GPT-4o",
+						"cost": {"input": 2.5, "output": 10.0, "cache_read": 1.25}
+					}
+				}
+			}
+		}`))
+	}))
+	defer catalog.Close()
+
+	provider := newFakeProvider(t, nil)
+	var logs bytes.Buffer
+	srv, st := newGatewayServer(t, provider, twoInstanceTOML, defaultEnv, &logs)
+	srv.pricingRefreshMu.Lock()
+	srv.pricingSourceURL = catalog.URL
+	srv.pricingPath = filepath.Join(t.TempDir(), "models.json")
+	srv.pricingRefreshMu.Unlock()
+
+	// Seed an unpriced capture so refresh verifies both live table swap and backfill.
+	if err := st.Capture(context.Background(), &store.CaptureRecord{
+		ID:        "req_unpriced_1",
+		SessionID: "sess_refresh_1",
+		CreatedAt: time.Now().UTC(),
+		Alias:     "one",
+		Provider:  "openai",
+		Model:     "gpt-4o",
+		Endpoint:  "/v1/chat/completions",
+		Usage:     json.RawMessage(`{"prompt_tokens":1000000,"completion_tokens":1000000}`),
+	}); err != nil {
+		t.Fatalf("seed unpriced capture: %v", err)
+	}
+
+	gs := httptest.NewServer(srv.Handler())
+	defer gs.Close()
+
+	req, err := http.NewRequest(http.MethodPost, gs.URL+"/api/pricing/refresh", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/pricing/refresh status = %d, want 200", resp.StatusCode)
+	}
+	var out struct {
+		Providers int    `json:"providers"`
+		Models    int    `json:"models"`
+		FetchedAt string `json:"fetched_at"`
+		Schema    string `json:"schema"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if out.Providers < 1 || out.Models < 1 || out.FetchedAt == "" || out.Schema == "" {
+		t.Errorf("unexpected refresh response: %+v", out)
+	}
+	if _, err := os.Stat(srv.pricingPath); err != nil {
+		t.Errorf("pricing snapshot not written: %v", err)
+	}
+
+	// Verify previously unpriced capture was backfilled.
+	gotReq, err := st.GetRequest(context.Background(), "sess_refresh_1", 1)
+	if err != nil {
+		t.Fatalf("GetRequest: %v", err)
+	}
+	if !gotReq.CostPriced || gotReq.CostTotal != 12.5 {
+		t.Errorf("backfilled cost = total %v priced %v, want 12.5 true", gotReq.CostTotal, gotReq.CostPriced)
+	}
+
+	// Verify live estimateCost uses the newly swapped pricing table.
+	rec := &store.CaptureRecord{
+		Provider: "openai",
+		Model:    "gpt-4o",
+		Usage:    json.RawMessage(`{"prompt_tokens":1000000,"completion_tokens":0}`),
+	}
+	srv.estimateCost(rec)
+	if !rec.CostPriced || rec.CostTotal != 2.5 {
+		t.Errorf("live estimateCost after refresh = total %v priced %v, want 2.5 true", rec.CostTotal, rec.CostPriced)
+	}
+
+	// Verify upstream failure returns 502.
+	badCatalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer badCatalog.Close()
+	srv.pricingRefreshMu.Lock()
+	srv.pricingSourceURL = badCatalog.URL
+	srv.pricingRefreshMu.Unlock()
+	errResp, err := http.Post(gs.URL+"/api/pricing/refresh", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errResp.Body.Close()
+	if errResp.StatusCode != http.StatusBadGateway {
+		t.Errorf("failed refresh status = %d, want 502", errResp.StatusCode)
+	}
+}
+
+func TestPricingRefreshDynamicEnableViaSettings(t *testing.T) {
+	fetched := make(chan struct{}, 1)
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"openai": {
+				"id": "openai",
+				"name": "OpenAI",
+				"models": {
+					"gpt-4o": {"id": "gpt-4o", "name": "GPT-4o", "cost": {"input": 2.5, "output": 10.0}}
+				}
+			}
+		}`))
+		select {
+		case fetched <- struct{}{}:
+		default:
+		}
+	}))
+	defer catalog.Close()
+
+	provider := newFakeProvider(t, nil)
+	srv, _ := newGatewayServer(t, provider, twoInstanceTOML, defaultEnv, bytes.NewBuffer(nil))
+	srv.pricingMu.Lock()
+	srv.pricing = nil
+	srv.pricingMu.Unlock()
+	srv.pricingRefreshMu.Lock()
+	srv.pricingSourceURL = catalog.URL
+	srv.pricingPath = filepath.Join(t.TempDir(), "models.json")
+	srv.pricingRefreshMu.Unlock()
+
+	gs := httptest.NewServer(srv.Handler())
+	defer gs.Close()
+
+	req, err := http.NewRequest(http.MethodPatch, gs.URL+"/api/settings", strings.NewReader(`{"pricing_refresh_hours":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /api/settings status = %d, want 200", resp.StatusCode)
+	}
+
+	select {
+	case <-fetched:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background pricing refresh did not trigger after enabling pricing_refresh_hours")
 	}
 }

@@ -38,9 +38,9 @@ race:
     go test -race ./...
 
 # regenerate internal/pricing/models.json from models.dev (review the diff,
-# then restart the gateway — the table is loaded from disk at startup)
+# then restart the gateway — or refresh live from the dashboard)
 update-prices:
-    go run ./cmd/genpricing
+    go run ./cmd/gateway -update-prices
 
 # starter {{config}} template (spec §4.2 example, keyless)
 starter_config := '''

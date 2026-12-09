@@ -1,14 +1,19 @@
 package pricing
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // loadFixture writes the fixture table to a temp file and loads it through
@@ -47,8 +52,8 @@ func TestLoadMissingTableDirectsToGenerator(t *testing.T) {
 	if err == nil {
 		t.Fatal("missing table should be an error")
 	}
-	if !strings.Contains(err.Error(), "just update-prices") || !strings.Contains(err.Error(), "cmd/genpricing") {
-		t.Errorf("error = %v, want the just update-prices / cmd/genpricing hint", err)
+	if !strings.Contains(err.Error(), "just update-prices") || !strings.Contains(err.Error(), "go run ./cmd/gateway -update-prices") {
+		t.Errorf("error = %v, want the just update-prices / go run ./cmd/gateway -update-prices hint", err)
 	}
 }
 
@@ -67,11 +72,10 @@ func TestLoadStaleSchemaHintsRegenerate(t *testing.T) {
 	}
 }
 
-// TestLoadGeneratedCatalog runs the real generator (which fetches the same
-// models.dev endpoint as cmd/genpricing) and loads the table it wrote — an
-// end-to-end check of the Load(path) contract against live catalog data. It
-// skips when the network or the go toolchain is unavailable, so air-gapped
-// runs still pass.
+// TestLoadGeneratedCatalog runs `go run ./cmd/gateway -update-prices` and
+// loads the table it wrote — an end-to-end check of the Load(path) contract
+// against live catalog data. It skips when the network or the go toolchain is
+// unavailable, so air-gapped runs still pass.
 func TestLoadGeneratedCatalog(t *testing.T) {
 	if testing.Short() {
 		t.Skip("network test skipped in -short mode")
@@ -86,7 +90,7 @@ func TestLoadGeneratedCatalog(t *testing.T) {
 	}
 	root := filepath.Dir(filepath.Dir(filepath.Dir(thisFile))) // internal/pricing → repo root
 	out := filepath.Join(t.TempDir(), "models.json")
-	cmd := exec.Command(goBin, "run", "./cmd/genpricing", "-out", out, "-timeout", "30s")
+	cmd := exec.Command(goBin, "run", "./cmd/gateway", "-update-prices", "-pricing-out", out, "-pricing-timeout", "30s")
 	cmd.Dir = root
 	if err := cmd.Run(); err != nil {
 		t.Skipf("generator unavailable (offline?): %v", err)
@@ -282,5 +286,48 @@ func TestLookupResolutionLadder(t *testing.T) {
 	}
 	if _, ok := tab.Lookup("no-such-model", "", ""); ok {
 		t.Error("unknown model must be unpriced")
+	}
+}
+
+func TestFetchAndBuildContextWriteAndLoad(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"openai": {
+				"id": "openai",
+				"name": "OpenAI",
+				"models": {
+					"gpt-4o-mini": {
+						"id": "gpt-4o-mini",
+						"name": "GPT-4o mini",
+						"cost": {"input": 0.15, "output": 0.6, "cache_read": 0.075}
+					}
+				}
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	ft, err := FetchAndBuildContext(context.Background(), srv.URL, 5*time.Second)
+	if err != nil {
+		t.Fatalf("FetchAndBuildContext: %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "models.json")
+	if err := WriteSnapshot(out, ft); err != nil {
+		t.Fatalf("WriteSnapshot: %v", err)
+	}
+	tab, err := Load(out)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	p, ok := tab.Lookup("gpt-4o-mini", "openai", "")
+	if !ok || p.Input != 0.15 || p.Output != 0.6 {
+		t.Fatalf("Lookup(gpt-4o-mini) = %+v ok=%v", p, ok)
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := FetchAndBuildContext(canceled, srv.URL, 5*time.Second); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled FetchAndBuildContext err = %v, want context.Canceled", err)
 	}
 }

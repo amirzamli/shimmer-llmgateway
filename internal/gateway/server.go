@@ -64,10 +64,13 @@ type Server struct {
 
 	emitterFactory func(w http.ResponseWriter, source EmitterSource, filter EmitterFilter) Emitter
 
-	pricing       *pricing.Table
-	pricingMu     sync.RWMutex
-	pricingCancel context.CancelFunc
-	pricingDone   chan struct{}
+	pricing          *pricing.Table
+	pricingMu        sync.RWMutex
+	pricingRefreshMu sync.Mutex
+	pricingSourceURL string
+	pricingPath      string
+	pricingCancel    context.CancelFunc
+	pricingDone      chan struct{}
 
 	listenAddrs []string
 
@@ -94,20 +97,23 @@ func New(cfg *config.ConfigManager, st *store.Store, logger *logging.Logger, con
 	apiHandler.SetModelCatalog(pt)
 
 	s := &Server{
-		cfg:             cfg,
-		store:           st,
-		logger:          logger,
-		client:          client,
-		nonStreamClient: nonStreamClient,
-		secrets:         sec,
-		oauth:           oauthResolver,
-		api:             apiHandler,
-		emitterFactory:  newStreamEmitter,
-		pricing:         pt,
-		listenAddrs:     listenAddrs,
-		pricingDone:     make(chan struct{}),
-		remoteModels:    make(map[string]remoteModelEntry),
+		cfg:              cfg,
+		store:            st,
+		logger:           logger,
+		client:           client,
+		nonStreamClient:  nonStreamClient,
+		secrets:          sec,
+		oauth:            oauthResolver,
+		api:              apiHandler,
+		emitterFactory:   newStreamEmitter,
+		pricing:          pt,
+		pricingSourceURL: pricing.SourceURL,
+		pricingPath:      pricing.DefaultPath,
+		listenAddrs:      listenAddrs,
+		pricingDone:      make(chan struct{}),
+		remoteModels:     make(map[string]remoteModelEntry),
 	}
+	apiHandler.SetPricingRefresher(s.RefreshPricing)
 	fallback := embeddedOpenCodeGoCatalogEntry()
 	if len(fallback.models) > 0 {
 		fallback.fetchedAt = time.Now()
@@ -129,49 +135,97 @@ func (s *Server) Close() error {
 	return nil
 }
 
+// RefreshPricing downloads the latest pricing snapshot, writes it to disk,
+// swaps the live in-memory table, updates the API model catalog, and backfills
+// any previously unpriced requests.
+func (s *Server) RefreshPricing(ctx context.Context) (api.PricingRefreshResult, error) {
+	s.pricingRefreshMu.Lock()
+	defer s.pricingRefreshMu.Unlock()
+
+	src := s.pricingSourceURL
+	if src == "" {
+		src = pricing.SourceURL
+	}
+	outPath := s.pricingPath
+	if outPath == "" {
+		outPath = pricing.DefaultPath
+	}
+	ft, err := pricing.FetchAndBuildContext(ctx, src, 30*time.Second)
+	if err != nil {
+		s.logger.Warn("pricing_refresh_failed", map[string]any{"error": err.Error()})
+		return api.PricingRefreshResult{}, err
+	}
+	if err := pricing.WriteSnapshot(outPath, ft); err != nil {
+		s.logger.Warn("pricing_snapshot_write_failed", map[string]any{"error": err.Error()})
+		return api.PricingRefreshResult{}, err
+	}
+	pt, err := pricing.Load(outPath)
+	if err != nil {
+		return api.PricingRefreshResult{}, err
+	}
+	s.pricingMu.Lock()
+	s.pricing = pt
+	s.pricingMu.Unlock()
+	s.api.SetModelCatalog(pt)
+	BackfillCostsWithTable(ctx, s.store, s.logger, pt)
+
+	models := 0
+	for _, p := range ft.Providers {
+		models += len(p.Models)
+	}
+	return api.PricingRefreshResult{
+		Providers: len(ft.Providers),
+		Models:    models,
+		FetchedAt: ft.FetchedAt,
+		Schema:    pt.Schema(),
+	}, nil
+}
+
+func (s *Server) hasPricing() bool {
+	s.pricingMu.RLock()
+	ok := s.pricing != nil
+	s.pricingMu.RUnlock()
+	return ok
+}
+
 func (s *Server) startPricingRefresh() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.pricingCancel = cancel
+	wakeup := make(chan struct{}, 1)
+	s.cfg.OnReload(func(*config.Config) {
+		select {
+		case wakeup <- struct{}{}:
+		default:
+		}
+	})
 	go func() {
 		defer close(s.pricingDone)
-		missing := s.pricing == nil
+		triedMissing := false
 		for {
 			h := s.cfg.Get().Settings.PricingRefreshHours
 			if h <= 0 {
-				return
+				select {
+				case <-ctx.Done():
+					return
+				case <-wakeup:
+					continue
+				}
 			}
-			refresh := func() {
-				ft, err := pricing.FetchAndBuild(pricing.SourceURL, 30*time.Second)
-				if err != nil {
-					s.logger.Warn("pricing_refresh_failed", map[string]any{"error": err.Error()})
-					return
-				}
-				if err = pricing.WriteSnapshot(pricing.DefaultPath, ft); err != nil {
-					s.logger.Warn("pricing_snapshot_write_failed", map[string]any{"error": err.Error()})
-					return
-				}
-				pt, err := pricing.Load(pricing.DefaultPath)
-				if err != nil {
-					return
-				}
-				s.pricingMu.Lock()
-				s.pricing = pt
-				s.pricingMu.Unlock()
-				s.api.SetModelCatalog(pt)
-				BackfillCostsWithTable(ctx, s.store, s.logger, pt)
-			}
-			if missing {
-				refresh()
-				missing = false
+			if !triedMissing && !s.hasPricing() {
+				triedMissing = true
+				_, _ = s.RefreshPricing(ctx)
 				continue
 			}
+			triedMissing = true
 			t := time.NewTimer(time.Duration(h) * time.Hour)
 			select {
 			case <-ctx.Done():
 				t.Stop()
 				return
+			case <-wakeup:
+				t.Stop()
 			case <-t.C:
-				refresh()
+				_, _ = s.RefreshPricing(ctx)
 			}
 		}
 	}()

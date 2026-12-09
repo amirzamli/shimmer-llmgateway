@@ -11,6 +11,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,6 +81,15 @@ type API struct {
 	// oauthListenAddrs are the explicitly configured listener addresses that
 	// may serve OAuth lifecycle requests from a trusted remote network.
 	oauthListenAddrs []string
+	pricingRefresh   func(context.Context) (PricingRefreshResult, error)
+}
+
+// PricingRefreshResult summarizes a live pricing snapshot refresh.
+type PricingRefreshResult struct {
+	Providers int    `json:"providers"`
+	Models    int    `json:"models"`
+	FetchedAt string `json:"fetched_at"`
+	Schema    string `json:"schema"`
 }
 
 // New builds the API handler set over the live config manager, the capture
@@ -130,6 +140,25 @@ func (a *API) SetOAuthListenAddrs(addrs []string) {
 	a.oauthListenAddrs = append([]string{}, addrs...)
 }
 
+// SetPricingRefresher registers the live pricing snapshot refresh callback
+// backing POST /api/pricing/refresh.
+func (a *API) SetPricingRefresher(fn func(context.Context) (PricingRefreshResult, error)) {
+	a.pricingRefresh = fn
+}
+
+func (a *API) handlePricingRefresh(w http.ResponseWriter, r *http.Request) {
+	if a.pricingRefresh == nil {
+		a.writeError(w, http.StatusNotImplemented, "NOT_IMPLEMENTED", "pricing refresh is not configured")
+		return
+	}
+	res, err := a.pricingRefresh(r.Context())
+	if err != nil {
+		a.writeError(w, http.StatusBadGateway, "UPSTREAM_ERROR", "pricing refresh failed: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // Handler returns the §6.2 router.
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -153,6 +182,7 @@ func (a *API) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/settings", a.handleSettingsGet)
 	mux.HandleFunc("PATCH /api/settings", a.handleSettingsPatch)
+	mux.HandleFunc("POST /api/pricing/refresh", a.handlePricingRefresh)
 	mux.HandleFunc("GET /api/plugins", a.handlePluginsList)
 	mux.HandleFunc("PATCH /api/plugins/{name}", a.handlePluginPatch)
 	mux.HandleFunc("GET /api/sessions", a.handleSessionsList)

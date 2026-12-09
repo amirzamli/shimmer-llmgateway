@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"flag"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -18,13 +19,35 @@ import (
 	"github.com/amirzamli/shimmer-llmgateway/internal/gateway"
 	"github.com/amirzamli/shimmer-llmgateway/internal/logging"
 	"github.com/amirzamli/shimmer-llmgateway/internal/netutil"
+	"github.com/amirzamli/shimmer-llmgateway/internal/pricing"
 	"github.com/amirzamli/shimmer-llmgateway/internal/secrets"
 	"github.com/amirzamli/shimmer-llmgateway/internal/store"
 )
 
 func main() {
 	configPath := flag.String("config", "gateway.toml", "path to gateway.toml")
+	updatePrices := flag.Bool("update-prices", false, "regenerate the pricing snapshot from models.dev and exit")
+	pricingOut := flag.String("pricing-out", pricing.DefaultPath, "output path for -update-prices")
+	pricingSource := flag.String("pricing-source", pricing.SourceURL, "source catalog URL for -update-prices")
+	pricingTimeout := flag.Duration("pricing-timeout", 60*time.Second, "fetch timeout for -update-prices")
 	flag.Parse()
+
+	if *updatePrices {
+		ft, err := pricing.FetchAndBuild(*pricingSource, *pricingTimeout)
+		if err == nil {
+			err = pricing.WriteSnapshot(*pricingOut, ft)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "update-prices: %v\n", err)
+			os.Exit(1)
+		}
+		n := 0
+		for _, p := range ft.Providers {
+			n += len(p.Models)
+		}
+		fmt.Printf("update-prices: wrote %s (%d providers, %d models, fetched %s)\n", *pricingOut, len(ft.Providers), n, ft.FetchedAt)
+		return
+	}
 
 	logger := logging.New(os.Stderr)
 
@@ -122,47 +145,55 @@ func main() {
 		"templates":      len(cfg.Templates),
 	})
 
-	// One http.Server per listen address, all sharing the same handler. A
-	// bind failure on one address (e.g. the address is not currently assigned
-	// to an interface) is fatal, matching the previous single-listener
-	// behavior.
-	handler := srv.Handler()
-	var servers []*http.Server
-	serving := 0
+	closeResources := func(listeners []net.Listener) {
+		for _, open := range listeners {
+			_ = open.Close()
+		}
+		if err := srv.Close(); err != nil {
+			logger.Warn("server_close_failed", map[string]any{"error": err.Error()})
+		}
+		if err := st.Close(); err != nil {
+			logger.Warn("store_close_failed", map[string]any{"error": err.Error()})
+		}
+	}
+
+	if len(addrs) == 0 {
+		logger.Error("listen_failed", map[string]any{"error": "no listen addresses configured"})
+		closeResources(nil)
+		os.Exit(1)
+	}
+
+	// One http.Server serving one TCP listener per validated listen address
+	// (binding each IP explicitly so the gateway never binds wildcard/LAN).
+	httpServer := &http.Server{Handler: srv.Handler()}
+	listeners := make([]net.Listener, 0, len(addrs))
 	for _, addr := range addrs {
-		httpServer := &http.Server{Addr: addr, Handler: handler}
-		httpServerCopy := httpServer
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			closeResources(listeners)
+			logger.Error("listen_failed", map[string]any{"listen": addr, "error": err.Error()})
+			os.Exit(1)
+		}
+		listeners = append(listeners, ln)
+	}
+	for i, ln := range listeners {
+		addr := addrs[i]
 		go func() {
 			logger.Info("serving", map[string]any{"listen": addr})
-			if err := httpServerCopy.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 				logger.Error("listen_failed", map[string]any{"listen": addr, "error": err.Error()})
 				os.Exit(1)
 			}
 		}()
-		servers = append(servers, httpServer)
-		serving++
-	}
-	if serving == 0 {
-		logger.Error("listen_failed", map[string]any{"error": "no listen addresses configured"})
-		os.Exit(1)
 	}
 
-	// Shutdown on SIGINT/SIGTERM: drain in-flight requests (bounded), close
-	// the append log, then close the store. The store close is what
-	// checkpoints and truncates the WAL, so skipping it (os.Exit, a kill
-	// signal without this path) is what made restarts slow.
+	// Shutdown on SIGINT/SIGTERM: drain in-flight requests across all
+	// listeners, then close the server and checkpoint/close the SQLite store.
 	<-ctx.Done()
 	logger.Info("shutdown_started", nil)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	for _, httpServer := range servers {
-		_ = httpServer.Shutdown(shutdownCtx)
-	}
-	if err := srv.Close(); err != nil {
-		logger.Warn("server_close_failed", map[string]any{"error": err.Error()})
-	}
-	if err := st.Close(); err != nil {
-		logger.Warn("store_close_failed", map[string]any{"error": err.Error()})
-	}
+	_ = httpServer.Shutdown(shutdownCtx)
+	closeResources(nil)
 	logger.Info("shutdown_complete", nil)
 }

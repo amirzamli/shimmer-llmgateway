@@ -1758,22 +1758,40 @@ function renderSettings() {
     const configure = plugin.configurable ? `<button class="ghost btn-sm" type="button" data-action="plugin-config" data-name="${esc(plugin.name)}">Configure</button>` : "";
     return `<div class="plugin-setting"><div class="plugin-setting-copy"><div class="plugin-setting-name">${esc(plugin.name)}</div><div class="plugin-setting-desc">${esc(plugin.description || "")}</div></div><span class="plugin-setting-actions">${configure}<button class="${enabled ? "ghost" : "outline"} btn-sm" type="button" data-action="global-plugin" data-name="${esc(plugin.name)}" data-enabled="${enabled ? "false" : "true"}">${enabled ? "Disable" : "Enable"}</button></span></div>`;
   }).join("");
-  $("settings-body").innerHTML = `<div class="settings-row"><div class="settings-label">Default alias<div class="settings-description">Where unprefixed model names are routed first.</div></div><div class="settings-control"><select id="setting-default-alias">${aliasOptions}</select></div></div><div class="settings-row"><div class="settings-label">Retention days<div class="settings-description">Payloads older than this are removed; metadata remains.</div></div><div class="settings-control"><input id="setting-retention" type="number" min="0" value="${esc(settings.retention_days == null ? "" : settings.retention_days)}"></div></div><div class="settings-row"><div class="settings-label">Pricing refresh (hours)<div class="settings-description">Automatic models.dev refresh; zero disables it.</div></div><div class="settings-control"><input id="setting-pricing-refresh" type="number" value="${esc(settings.pricing_refresh_hours == null ? 0 : settings.pricing_refresh_hours)}"></div></div><div class="settings-row"><div class="settings-label">Console payload logging<div class="settings-description">Logs redacted request/response payloads to the gateway console.</div></div><div class="settings-control"><label class="checkbox-line"><input id="setting-log-payloads" type="checkbox" ${settings.log_payloads ? "checked" : ""}> Log redacted payloads</label></div></div><div class="settings-row"><div class="settings-label">Global plugins<div class="settings-description">Global defaults apply to instances that do not have a custom chain.</div></div><div class="settings-control">${pluginRows || `<span class="muted">No plugins registered.</span>`}</div></div>`;
+  $("settings-body").innerHTML = `<div class="settings-row"><div class="settings-label">Default alias<div class="settings-description">Where unprefixed model names are routed first.</div></div><div class="settings-control"><select id="setting-default-alias">${aliasOptions}</select></div></div><div class="settings-row"><div class="settings-label">Retention days<div class="settings-description">Payloads older than this are removed; metadata remains.</div></div><div class="settings-control"><input id="setting-retention" type="number" min="0" value="${esc(settings.retention_days == null ? "" : settings.retention_days)}"></div></div><div class="settings-row"><div class="settings-label">Pricing refresh (hours)<div class="settings-description">Automatic models.dev refresh; zero disables it.</div></div><div class="settings-control" style="display:flex;gap:8px;align-items:center"><input id="setting-pricing-refresh" type="number" min="0" value="${esc(settings.pricing_refresh_hours == null ? 0 : settings.pricing_refresh_hours)}"><button class="outline btn-sm" type="button" id="refresh-pricing-btn" style="flex-shrink:0;white-space:nowrap" data-action="refresh-pricing">Refresh now</button></div></div><div class="settings-row"><div class="settings-label">Console payload logging<div class="settings-description">Logs redacted request/response payloads to the gateway console.</div></div><div class="settings-control"><label class="checkbox-line"><input id="setting-log-payloads" type="checkbox" ${settings.log_payloads ? "checked" : ""}> Log redacted payloads</label></div></div><div class="settings-row"><div class="settings-label">Global plugins<div class="settings-description">Global defaults apply to instances that do not have a custom chain.</div></div><div class="settings-control">${pluginRows || `<span class="muted">No plugins registered.</span>`}</div></div>`;
 }
 async function openSettings() {
-  try { state.settings = await api("/api/settings"); state.plugins = await api("/api/plugins"); renderSettings(); $("settings-dialog").showModal(); }
+  try { state.settings = await api("/api/settings"); state.plugins = await api("/api/plugins"); $("settings-status").textContent = ""; renderSettings(); $("settings-dialog").showModal(); }
   catch (error) { toast(error.message, "error"); }
 }
 function closeSettings() { if ($("settings-dialog").open) $("settings-dialog").close(); }
 async function saveSettings() {
   const retention = Number.parseInt($("setting-retention").value, 10);
-  const body = { default_alias: $("setting-default-alias").value, retention_days: Number.isNaN(retention) ? 0 : Math.max(0, retention), log_payloads: $("setting-log-payloads").checked, pricing_refresh_hours: Number($("setting-pricing-refresh").value) };
+  const pricingRefresh = Number.parseInt($("setting-pricing-refresh").value, 10);
+  const body = { default_alias: $("setting-default-alias").value, retention_days: Number.isNaN(retention) ? 0 : Math.max(0, retention), log_payloads: $("setting-log-payloads").checked, pricing_refresh_hours: Number.isNaN(pricingRefresh) ? 0 : Math.max(0, pricingRefresh) };
   try { state.settings = await api("/api/settings", requestOptions("PATCH", body)); $("settings-status").textContent = "Saved"; renderGatewaySetup(); toast("Settings saved", "success"); setTimeout(() => { if ($("settings-dialog").open) closeSettings(); }, 450); }
   catch (error) { $("settings-status").textContent = error.message; toast(error.message, "error"); }
 }
 async function toggleGlobalPlugin(name, enabled) {
   try { await api("/api/plugins/" + encodeURIComponent(name), requestOptions("PATCH", { enabled })); state.plugins = await api("/api/plugins"); renderSettings(); renderProviders(); toast(name + (enabled ? " enabled" : " disabled"), "success"); }
   catch (error) { toast(error.message, "error"); }
+}
+async function refreshPricingNow() {
+  const btn = $("refresh-pricing-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Refreshing…"; }
+  $("settings-status").textContent = "Refreshing pricing…";
+  try {
+    const res = await api("/api/pricing/refresh", requestOptions("POST"));
+    const msg = `Pricing updated (${res.providers} providers, ${res.models} models)`;
+    $("settings-status").textContent = msg;
+    toast(msg, "success");
+    loadUsage();
+  } catch (error) {
+    $("settings-status").textContent = error.message;
+    toast(error.message, "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Refresh now"; }
+  }
 }
 
 /* Plugin configuration (driven by the plugin's config_fields metadata) */
@@ -1899,6 +1917,7 @@ document.addEventListener("click", event => {
     case "plugin-config": openPluginConfig(target.dataset.name); break;
     case "close-plugin-config": $("plugin-config-dialog").close(); break;
     case "save-plugin-config": savePluginConfig(); break;
+    case "refresh-pricing": refreshPricingNow(); break;
   }
 });
 document.addEventListener("click", event => {

@@ -87,6 +87,9 @@ func (a *API) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			c.Settings.UITheme = *req.UITheme
 		}
 		if req.PricingRefreshHours != nil {
+			if *req.PricingRefreshHours < 0 {
+				return &apiError{status: http.StatusBadRequest, code: "INVALID_ARGUMENT", message: "pricing_refresh_hours cannot be negative"}
+			}
 			c.Settings.PricingRefreshHours = *req.PricingRefreshHours
 		}
 		retention = req.RetentionDays

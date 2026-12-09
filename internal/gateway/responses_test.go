@@ -80,6 +80,7 @@ func newResponsesGateway(t *testing.T, toml string, env map[string]string) (*htt
 	if err != nil {
 		t.Fatalf("gateway.New: %v", err)
 	}
+	t.Cleanup(func() { _ = srv.Close() })
 	gs := httptest.NewServer(srv.Handler())
 	t.Cleanup(gs.Close)
 	return gs, st

@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -98,9 +99,13 @@ type devProvider struct {
 }
 
 // fetchSource downloads and parses the catalog.
-func fetchSource(url string, timeout time.Duration) (map[string]devProvider, error) {
+func fetchSource(ctx context.Context, url string, timeout time.Duration) (map[string]devProvider, error) {
 	client := &http.Client{Timeout: timeout}
-	resp, err := client.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +316,12 @@ func contains(ss []string, s string) bool {
 
 // FetchAndBuild fetches models.dev and builds a gateway snapshot.
 func FetchAndBuild(source string, timeout time.Duration) (FileTable, error) {
-	dev, err := fetchSource(source, timeout)
+	return FetchAndBuildContext(context.Background(), source, timeout)
+}
+
+// FetchAndBuildContext fetches source with ctx and builds a gateway snapshot.
+func FetchAndBuildContext(ctx context.Context, source string, timeout time.Duration) (FileTable, error) {
+	dev, err := fetchSource(ctx, source, timeout)
 	if err != nil {
 		return FileTable{}, err
 	}

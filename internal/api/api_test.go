@@ -484,8 +484,16 @@ func TestSettingsGetAndPatch(t *testing.T) {
 	if status != http.StatusBadRequest {
 		t.Errorf("invalid default_alias status = %d, want 400", status)
 	}
+	status, _ = doJSON(t, gs, "PATCH", "/api/settings", `{"pricing_refresh_hours":-1}`)
+	if status != http.StatusBadRequest {
+		t.Errorf("negative pricing_refresh_hours status = %d, want 400", status)
+	}
+	status, _ = doJSON(t, gs, "POST", "/api/pricing/refresh", "")
+	if status != http.StatusNotImplemented {
+		t.Errorf("unconfigured pricing refresh status = %d, want 501", status)
+	}
 
-	status, _ = doJSON(t, gs, "PATCH", "/api/settings", `{"retention_days":7,"request_plugins":["redact"],"response_plugins":[]}`)
+	status, _ = doJSON(t, gs, "PATCH", "/api/settings", `{"retention_days":7,"pricing_refresh_hours":12,"request_plugins":["redact"],"response_plugins":[]}`)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH /api/settings status = %d", status)
 	}
@@ -501,7 +509,7 @@ func TestSettingsGetAndPatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload persisted config: %v", err)
 	}
-	if reloaded.RetentionDays != 7 || strings.Join(reloaded.Settings.RequestPlugins, ",") != "redact" {
+	if reloaded.RetentionDays != 7 || reloaded.Settings.PricingRefreshHours != 12 || strings.Join(reloaded.Settings.RequestPlugins, ",") != "redact" {
 		t.Errorf("persisted settings = %+v", reloaded)
 	}
 

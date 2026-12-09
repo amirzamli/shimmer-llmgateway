@@ -59,9 +59,8 @@ implementation and tests, and the `justfile`.
 ## Repository map
 
 ```
-cmd/gateway/        gateway main (-config gateway.toml)
+cmd/gateway/        gateway main (-config gateway.toml, -update-prices)
 cmd/inspect-mcp/    MCP inspection server (-db <store> [-session <id>] [-http <addr>])
-cmd/genpricing/     regenerates internal/pricing/models.json from models.dev
 internal/config/    TOML parsing/validation, providers.json built-ins, config manager
 internal/gateway/   HTTP server: proxy, streaming (SSE), capture, redaction, responses shim
 internal/store/     SQLite schema (sessions, requests, tool_calls) + capture/query

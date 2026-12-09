@@ -177,6 +177,7 @@ func newGatewayServer(t *testing.T, provider *fakeProvider, instances string, en
 	if err != nil {
 		t.Fatalf("gateway.New: %v", err)
 	}
+	t.Cleanup(func() { _ = srv.Close() })
 	providerURL, err := url.Parse(provider.url())
 	if err != nil {
 		t.Fatalf("parse fake provider URL: %v", err)
